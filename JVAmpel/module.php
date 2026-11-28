@@ -16,6 +16,7 @@ class JVAmpel extends IPSModuleStrict
         $this->RegisterPropertyBoolean('EnableAmpel', false);
         $this->RegisterPropertyBoolean('UseLocalWatchdog', true);
         $this->RegisterAttributeString('WatchdogSetup', '');
+        $this->RegisterAttributeString('WatchdogSavedLighting', '');
         $this->RegisterAttributeInteger('WatchdogLastSignal', -1);
         $this->RegisterAttributeInteger('WatchdogLastSent', 0);
         $this->RegisterAttributeInteger('WatchdogLeaseAtMs', 0);
@@ -161,6 +162,7 @@ class JVAmpel extends IPSModuleStrict
     {
         $source = $this->UpdateSignalSubscription();
         if (!$this->ReadPropertyBoolean('EnableAmpel')) {
+            if ($this->WdSaved()!==[]) { $this->SyncWatchdog($source,0,0,''); return; }
             $this->WriteAttributeInteger('LastFrontSignal', -1);
             $this->WriteAttributeInteger('LastRearSignal', -1);
             $this->SetTimerInterval('Synchronize', 10000);
@@ -192,7 +194,7 @@ class JVAmpel extends IPSModuleStrict
                 $this->WriteAttributeInteger('BlockedGateSignal', -1);
             }
         }
-        if ($this->ReadPropertyBoolean('UseLocalWatchdog')) {
+        if ($this->ReadPropertyBoolean('UseLocalWatchdog') || $this->WdSaved()!==[]) {
             $this->SyncWatchdog($source, $raw, $signal, $note);
             return;
         }

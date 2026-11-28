@@ -1,3 +1,7 @@
+## v1.2.22 – Beleuchtung außerhalb der Ampelphase
+
+Im lokalen Watchdog-Modus bei Signal 0 keine WLED-Abfragen oder Befehle, außer einer noch ausstehenden einmaligen Wiederherstellung. Vor der ersten Ampelfarbe wird der Istzustand beider Controller gesichert (Ein/Aus, Helligkeit, Farbe/CCT, Effekt, Segmentparameter, UDP-Sync); bei Farbwechseln bleibt er erhalten. Rückgabe nach gültigem Signal 0, bei Teilausfall nur offene Seite erneut versuchen. Lokaler 5-s-Watchdog bleibt während der Ampelphase aktiv; Boot-AUS unverändert. Erste Farbe benötigt eine zusätzliche parallele Istabfrage. Laufende externe Playlists/Realtime-Streams werden nicht übernommen; Altmodus ohne Watchdog bleibt unverändert. Keine Änderung der Torsteuerung oder Kachel.
+
 ## v1.2.18 – Positionsanzeige auf SymBox und ruhiger Stillstand
 
 Unix-Millisekunden der Positionsschätzung und der kurzen Fahrtrichtungsbestätigung werden als portable Zeitstrings gespeichert, nicht als große Integer. Die laufende Beobachtung verwendet nur einen lokalen Laufzeitpuffer. Stabile Endlagen und Zwischenstopps erzeugen keine Positionsvariablen-Schreibvorgänge, persistenten Schätzattribute oder Kachel-Updates. Bei der Migration wird der Positionsanker neu an einer physischen Endlage referenziert. Kurze reguläre Befehlsverriegelungen werden nicht als Konfigurationsfehler dargestellt; echte Fehler und Sperren bleiben wirksam. Die Kachel nutzt eine relative Empfangsfrist, unabhängig von der Uhrzeit des Smartphones. Keine Änderung der WLED-Ampel, LCN-Zuordnung, Relais-IDs oder Zeitvorgaben.

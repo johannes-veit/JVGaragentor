@@ -586,7 +586,7 @@ class WdTestAmpel extends JVAmpel {
     public array $docs=[], $presets=[], $requests=[], $dropReads=[], $dropRenewals=[];
     public function initWd(): void {
         foreach (['front'=>'8c8c290df2ec','rear'=>'007007c90d6c'] as $side=>$mac) {
-            $this->docs[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$mac,'leds'=>['count'=>1,'bootps'=>0],'fs'=>['pmt'=>1]],'state'=>['on'=>false,'bri'=>255,'pl'=>-1,'nl'=>['on'=>false],'udpn'=>['send'=>false,'sgrp'=>0,'rgrp'=>0],'seg'=>[]]];
+            $this->docs[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$mac,'leds'=>['count'=>1,'bootps'=>0],'fs'=>['pmt'=>1]],'state'=>['on'=>false,'bri'=>255,'pl'=>-1,'nl'=>['on'=>false],'udpn'=>['send'=>false,'sgrp'=>0,'rgrp'=>0],'seg'=>[['id'=>0,'on'=>true,'frz'=>false,'col'=>[[120,100,80,0],[0,0,0,0],[0,0,0,0]],'fx'=>0,'sx'=>128,'ix'=>128,'pal'=>0]],'transition'=>7]];
             $this->presets[$side]=[];
         }
         foreach ([1=>[255,160,0,0],2=>[0,255,0,0],3=>[255,0,0,0],4=>[255,0,0,0]] as $i=>$col)
@@ -616,16 +616,18 @@ class WdTestAmpel extends JVAmpel {
 resetHardware(); mkVar(80004,VARIABLETYPE_INTEGER,0,false);
 $wd=new WdTestAmpel();$wd->Create();$wd->initWd();
 $wd->props['SignalVariable']=80004;$wd->props['EnableAmpel']=true;$wd->ApplyChanges();
+check($wd->attrs['WatchdogSetup']==='' && $wd->requests===[],'Idle startup does not provision or touch WLED');
+$GLOBALS['simVars'][80004]['value']=2;$wd->Sync();
 check($wd->attrs['WatchdogSetup']!=='','Automatische Watchdog-Einrichtung ohne Freigabe hinten');
 check($wd->presets['rear'][250]['n']==='Existing user preset','Keine vorhandenen Presets überschrieben');
 check($wd->docs['rear']['info']['leds']['bootps']!==0,'Boot-AUS eingerichtet');
-$wd->Sync();
+$GLOBALS['simVars'][80004]['value']=0;$wd->Sync();
 $GLOBALS['simVars'][80004]['value']=3;
 $wd->requests=[];$wd->MessageSink(time(),80004,VM_UPDATE,[]);
-check(count($wd->requests)===2&&isset($wd->requests[0]['front'],$wd->requests[0]['rear'])&&$wd->requests[0]['front']['path']==='/json/state','Signalwechsel ohne vorherigen Poll parallel gesendet, danach helle Pulsphase');
-check($wd->requests[0]['front']['body']['tb']===1008 && $wd->requests[1]['front']['body']['tb']===1008 && $wd->requests[1]['rear']['body']['tb']===1008,'Breathe startet auf berechneter heller Phase, auch nach AUS-Reset');
-check(!isset($wd->requests[1]['front']['body']['playlist'])&&!isset($wd->requests[1]['front']['body']['seg']),'Phasenkorrektur verändert weder Effekt noch lokalen Watchdog');
-check($wd->requests[0]['rear']['body']['playlist']['dur']===[50]&&$wd->requests[0]['rear']['body']['tt']===0,'Lokales Ablaufdatum und sofortiger Start');
+check(count($wd->requests)===3&&isset($wd->requests[1]['front'],$wd->requests[1]['rear'])&&$wd->requests[0]['front']['path']==='/json/si'&&$wd->requests[1]['front']['path']==='/json/state','First signal snapshots both lights then parallel scene and phase');
+check($wd->requests[1]['front']['body']['tb']===1008 && $wd->requests[2]['front']['body']['tb']===1008 && $wd->requests[2]['rear']['body']['tb']===1008,'Breathe startet auf berechneter heller Phase, auch nach AUS-Reset');
+check(!isset($wd->requests[2]['front']['body']['playlist'])&&!isset($wd->requests[2]['front']['body']['seg']),'Phasenkorrektur verändert weder Effekt noch lokalen Watchdog');
+check($wd->requests[1]['rear']['body']['playlist']['dur']===[50]&&$wd->requests[1]['rear']['body']['tt']===0,'Lokales Ablaufdatum und sofortiger Start');
 $wd->Sync();
 check(str_contains($wd->values['AmpelStatus'],'synchron'),'Beide echten Szenenparameter abgeglichen');
 $wd->docs['rear']['state']['seg'][0]['fx']=0;
@@ -640,7 +642,7 @@ $wd->requests=[];$wd->CheckSignal();
 check(count($wd->requests)===0,'Schneller lokaler Signalcheck erzeugt im Ruhezustand keinen WLED-Verkehr');
 $GLOBALS['simVars'][80004]['value']=1;
 $wd->CheckSignal();
-check(isset($wd->requests[0]['front']['body']['seg'])&&$wd->requests[0]['front']['body']['seg'][0]['col'][0]===[255,160,0,0],'Lokaler 250-ms-Fallback startet gelbe Fahrt auch ohne VM_UPDATE');
+check(isset($wd->requests[1]['front']['body']['seg'])&&$wd->requests[1]['front']['body']['seg'][0]['col'][0]===[255,160,0,0],'Lokaler 250-ms-Fallback startet gelbe Fahrt auch ohne VM_UPDATE');
 $GLOBALS['simVars'][80004]['value']=2;
 $wd->requests=[];$wd->CheckSignal();
 check(count($wd->requests)===1&&!isset($wd->requests[0]['front']['body']['tb']),'Endlage Grün unverzögert statisch ohne Phasenkorrektur');
@@ -1022,7 +1024,9 @@ $fast->ApplyChanges();$fast->Sync();
 foreach ([1,2,3,4,1,3,2,4] as $signal) {
     $fast->requests=[];$GLOBALS['simVars'][80004]['value']=$signal;
     $fast->MessageSink(time(),80004,VM_UPDATE,[]);
-    $batch=$fast->requests[0]??[];
+    $batch=[];
+    foreach($fast->requests as $candidate) if(isset($candidate['front']['body']['seg'],$candidate['rear']['body']['seg'])) { $batch=$candidate;break; }
+    if($signal!==1 || $fast->attrs['WatchdogLastSignal']===1) check($batch!==[],'Scene POST exists');
     check(isset($batch['front'],$batch['rear']),'Both controllers receive immediate signal '.$signal);
     foreach ($batch as $req) {
         $body=$req['body']??[];
@@ -1132,5 +1136,42 @@ $est->advance(1000);$est->Monitor();$est->feedback(false,false);$est->event(3601
 $snap=json_decode(end($est->sent),true);
 check($snap['transientWait']===true&&$snap['ready']===false,'Temporary hold is identified without unlocking movement');
 
+
+
+// Manual lights: independent full state, no idle HTTP traffic, preserve across all four signals.
+resetHardware();mkVar(80004,VARIABLETYPE_INTEGER,0,false);
+$ambient=new WdTestAmpel();$ambient->Create();$ambient->initWd();
+$ambient->props['SignalVariable']=80004;$ambient->props['EnableAmpel']=true;
+$ambient->docs['front']['state']['on']=true;$ambient->docs['front']['state']['bri']=97;
+$ambient->docs['front']['state']['seg'][0]['col'][0]=[25,80,190,20];
+$ambient->docs['front']['state']['seg'][0]['cct']=180;
+$ambient->docs['front']['state']['udpn']=['send'=>true,'sgrp'=>1,'rgrp'=>1];
+$ambient->docs['rear']['state']['on']=false;$ambient->docs['rear']['state']['bri']=151;
+$ambient->docs['rear']['state']['seg'][0]['col'][0]=[220,70,30,0];
+$original=$ambient->docs;
+$ambient->ApplyChanges();$ambient->Sync();$ambient->Sync();
+check($ambient->requests===[]&&$ambient->docs===$original,'Idle never touches manual light even when unprepared');
+foreach([1,2,3,4] as $signal) {
+    $GLOBALS['simVars'][80004]['value']=$signal;$ambient->MessageSink(time(),80004,VM_UPDATE,[]);
+    check($ambient->attrs['WatchdogLastSignal']===$signal,'Ambient ownership phase '.$signal);
+    if($signal===1)$saved=$ambient->attrs['WatchdogSavedLighting'];
+    else check($ambient->attrs['WatchdogSavedLighting']===$saved,'No recapture of amp color '.$signal);
+}
+$GLOBALS['simVars'][80004]['value']=0;$ambient->Sync();
+foreach(['front','rear'] as $side) {
+    $s=$ambient->docs[$side]['state'];$o=$original[$side]['state'];
+    check($s['on']===$o['on']&&$s['bri']===$o['bri']&&$s['seg']===$o['seg']&&$s['pl']===-1,'Original on/off, brightness and color restored '.$side);
+    foreach(['send','sgrp','rgrp'] as $k)check($s['udpn'][$k]===$o['udpn'][$k],'Original sync restored '.$side.' '.$k);
+}
+check($ambient->attrs['WatchdogSavedLighting']==='','Ownership released after restoration');
+$ambient->docs['front']['state']['on']=false;$ambient->docs['rear']['state']['on']=true;$ambient->requests=[];
+$ambient->Sync();$ambient->CheckSignal();$ambient->Sync();
+check($ambient->requests===[]&&!$ambient->docs['front']['state']['on']&&$ambient->docs['rear']['state']['on'],'Manual changes after release never overwritten');
+$GLOBALS['simVars'][80004]['value']=3;$ambient->Sync();
+$ambient->dropReads['rear']=1;$GLOBALS['simVars'][80004]['value']=0;$ambient->Sync();
+check(!$ambient->docs['front']['state']['on'] && $ambient->attrs['WatchdogSavedLighting']!=='','One offline side retains restoration debt');
+$ambient->docs['front']['state']['on']=true;$ambient->requests=[];$ambient->Sync();
+check($ambient->docs['front']['state']['on'] && $ambient->docs['rear']['state']['on']&&$ambient->attrs['WatchdogSavedLighting']==='','Retry restores only pending side, never overwrites new manual front state');
+foreach($ambient->requests as $batch)check(!isset($batch['front']),'Released side receives no retry');
 
 echo "PASS $cnt Prüfungen, Testsimulation ohne echte Tor-/WLED-Hardware.\n";

@@ -89,6 +89,119 @@ trait JVWledWatchdogTrait
         $this->WriteAttributeInteger('WatchdogRetryCount',0);
     }
 
+    /** Snapshot actual manual lighting, not just the last preset number.
+     * Only the known one-segment analog controllers are supported.
+     * Never copy arbitrary API commands from a response into a request.
+     */
+    private function WdCapture(array $doc): ?array
+    {
+        $state=$doc['state'];
+        $seg=$state['seg'][0]??null;
+        $udp=$state['udpn']??null;
+        if (!is_bool($state['on']??null)||!is_int($state['bri']??null)||
+            $state['bri']<1||$state['bri']>255||
+            !is_array($seg)||count($state['seg'])!==1||($seg['id']??0)!==0||
+            !is_array($seg['col']??null)||!is_int($seg['fx']??null)||
+            !is_array($udp)||!is_bool($udp['send']??null)||!is_int($udp['sgrp']??null)||!is_int($udp['rgrp']??null)) return null;
+        // Arbitrary live streams / running playlists cannot be faithfully resumed.
+        if (($state['pl']??-1)>=0 || ($doc['info']['live']??false)===true) return null;
+        $segment=array_intersect_key($seg,array_flip(array_merge(self::WD_FIELDS,
+            ['id','start','stop','startY','stopY','set','n','sel','rY','mY','tp','si','m12'])));
+        $night=array_intersect_key($state['nl']??[],array_flip(['on','dur','mode','tbri']));
+        $body=['on'=>$state['on'],'bri'=>$state['bri'],'seg'=>[$segment],'nl'=>$night,
+            'transition'=>0,'tt'=>0,'playlist'=>['ps'=>[]],'np'=>false,'udpn'=>self::WD_UDP];
+        $release=['udpn'=>['send'=>$udp['send'],'sgrp'=>$udp['sgrp'],'rgrp'=>$udp['rgrp'],'nn'=>true],
+            'transition'=>max(0,(int)($state['transition']??0))];
+        return ['body'=>$body,'release'=>$release,'restored'=>false];
+    }
+
+    private function WdSaved(): array
+    {
+        $saved=json_decode($this->ReadAttributeString('WatchdogSavedLighting'),true);
+        return is_array($saved)?$saved:[];
+    }
+
+    private function WdSave(array $saved): void
+    {
+        $this->WriteAttributeString('WatchdogSavedLighting',$saved===[]?'':json_encode($saved,JSON_THROW_ON_ERROR));
+    }
+
+    /** One fresh parallel GET at acquisition, then no recapture during a phase. */
+    private function WdAcquire(int $source,int $raw,array &$setup): bool
+    {
+        $saved=$this->WdSaved();
+        if (isset($saved['front'],$saved['rear']) &&
+            !$saved['front']['restored'] && !$saved['rear']['restored']) return true;
+        $docs=$this->WdBoth('/json/si');
+        foreach (self::WD_DEVICES as $side=>$device) {
+            if (!$this->WdIdentified($side,$docs[$side]??null)) return false;
+            if (!isset($saved[$side]) || $saved[$side]['restored']) {
+                $snapshot=$this->WdCapture($docs[$side]);
+                if ($snapshot===null) return false;
+                $saved[$side]=$snapshot;
+            }
+        }
+        if (!$this->WdCurrent($source,$raw)) return false;
+        // Persist both snapshots before any destructive action, including provisioning.
+        $this->WdSave($saved);
+        $this->AmpelTrace('Beleuchtungszustand vorne/hinten gesichert');
+        foreach (self::WD_DEVICES as $side=>$device) {
+            if (!isset($setup[$side]) || ($setup[$side]['pmt']??null)!==($docs[$side]['info']['fs']['pmt']??null) ||
+                ($setup[$side]['off']??0)!==($docs[$side]['info']['leds']['bootps']??-1)) {
+                $setup=[];
+                $this->WriteAttributeString('WatchdogSetup','');
+                break;
+            }
+        }
+        if (!isset($setup['scenes'])) {
+            $this->WdOff($docs);
+            $new=$this->WdPrepare($docs);
+            if ($new===null) return false;
+            $setup=$new;
+            $this->WriteAttributeString('WatchdogSetup',json_encode($new,JSON_THROW_ON_ERROR));
+        }
+        return $this->WdCurrent($source,$raw);
+    }
+
+    /** Release the phase only for a valid zero signal (or explicit disable).
+     * Restore independently; never touch a successfully released side again
+     * during idle, even if the other controller has lost its connection.
+     */
+    private function WdRestore(int $source,int $raw,bool $disabled=false): bool
+    {
+        $saved=$this->WdSaved();
+        if ($saved===[]) return true;
+        $allowed=function() use($source,$raw,$disabled): bool {
+            return $disabled ? !$this->ReadPropertyBoolean('EnableAmpel') :
+                ($raw===0 && $this->WdCurrent($source,$raw));
+        };
+        if (!$allowed()) return false;
+        $req=[];
+        foreach ($saved as $side=>$s) if (!$s['restored']) $req[$side]=['path'=>'/json/si'];
+        if ($req===[]) { $this->WdSave([]); return true; }
+        $docs=$this->WledHttp($req); $req=[];
+        foreach ($saved as $side=>$s) if (!$s['restored'] && $this->WdIdentified($side,$docs[$side]??null))
+            $req[$side]=['path'=>'/json/state','body'=>$s['body']];
+        if (!$allowed()) return false;
+        $res=$req===[]?[]:$this->WledHttp($req);
+        // Keep UDP isolated while restoring both individual colors; then restore
+        // each controller's original sync groups without broadcasting a scene.
+        $release=[];
+        foreach ($req as $side=>$unused) if (($res[$side]['success']??false)===true)
+            $release[$side]=['path'=>'/json/state','body'=>$saved[$side]['release']];
+        if (!$allowed()) return false;
+        $ack=$release===[]?[]:$this->WledHttp($release);
+        foreach ($release as $side=>$unused) if (($ack[$side]['success']??false)===true) $saved[$side]['restored']=true;
+        $done=true;
+        foreach ($saved as $s) if (!$s['restored']) $done=false;
+        $this->WdSave($done?[]:$saved);
+        $this->WriteAttributeInteger('WatchdogLastSignal',-1);
+        $this->WriteAttributeInteger('WatchdogLeaseAtMs',0);
+        $this->WriteAttributeInteger('WatchdogRetryCount',0);
+        if ($done) $this->AmpelTrace('Ampel beendet – vorherige Beleuchtung wiederhergestellt, manuell frei');
+        return $done;
+    }
+
     private function WdSlot(array $presets,string $name,array $exclude=[]): int
     {
         foreach ($presets as $id=>$preset) {
@@ -302,6 +415,31 @@ trait JVWledWatchdogTrait
             if (!is_array($setup)) $setup=[];
             $last=$this->ReadAttributeInteger('WatchdogLastSignal');
             $this->SetTimerInterval('Synchronize',2000);
+            $disabled=!$this->ReadPropertyBoolean('EnableAmpel');
+            if ($signal===0 || $disabled) {
+                if ($this->WdSaved()===[]) {
+                    $this->SetStatusText($note.($disabled?'Automatik AUS':'Ampel inaktiv – Beleuchtung manuell frei'));
+                    $this->SetTimerInterval('Synchronize',10000);
+                    return;
+                }
+                if ($disabled || ($raw===0 && $this->WdCurrent($source,$raw))) {
+                    $done=$this->WdRestore($source,$raw,$disabled);
+                    $this->SetStatusText($done?'Ampel beendet – Beleuchtung manuell frei':'Beleuchtung: Wiederherstellung ausstehend');
+                    $this->SetTimerInterval('Synchronize',$done?10000:1000);
+                    return;
+                }
+                // Invalid/offline source: fail dark during ownership, but retain the
+                // original lighting until a valid zero arrives. Never police idle.
+                if ($last!==-1) $this->WdOff([],$setup);
+                $this->SetStatusText($note.'Ampel gestört – Wiederherstellung wartet auf gültiges Torsignal');
+                return;
+            }
+            if (!$this->WdAcquire($source,$raw,$setup)) {
+                $this->SetStatusText('Ampel – Beleuchtungszustand/Watchdog nicht bestätigt; erneute Prüfung');
+                $this->SetTimerInterval('Synchronize',500);
+                return;
+            }
+            $last=$this->ReadAttributeInteger('WatchdogLastSignal');
             // Direct signal change: immediately send the scene and lease, in parallel.
             // No pre-flight HTTP poll if identities, slots and scenes were already verified.
             if ($signal>0&&$signal!==$last&&isset($setup['scenes'][$signal],$setup['front'],$setup['rear'])&&$this->WdCurrent($source,$raw)) {
@@ -380,17 +518,8 @@ trait JVWledWatchdogTrait
                 $this->SetTimerInterval('Synchronize',250);
                 return;
             }
-            if ($signal===0||!$this->WdCurrent($source,$raw)) {
-                $off=true;
-                foreach ($docs as $doc) {
-                    $s=$doc['state'];
-                    if (($s['on']??true)!==false||($s['pl']??0)>=0||($s['udpn']['rgrp']??-1)!==0||
-                        ($s['udpn']['sgrp']??-1)!==0||($s['udpn']['send']??true)!==false) $off=false;
-                }
-                if (!$off||$last!==0) $this->WdOff($docs);
-                $this->WriteAttributeInteger('WatchdogLastSignal',0);
-                $this->SetStatusText($note.($off?'Ampel AUS – vorne und hinten bestätigt':'Ampel AUS – Abschaltung angefordert'));
-                $this->SetTimerInterval('Synchronize',$off?10000:500);
+            if (!$this->WdCurrent($source,$raw)) {
+                $this->WdOff($docs);
                 return;
             }
             $scene=$setup['scenes'][$signal]??null;
@@ -434,7 +563,7 @@ trait JVWledWatchdogTrait
             $this->SetStatusText('Signal '.$signal.' – vorne/hinten synchron (Farbe, Effekt, Helligkeit, Watchdog) | Start-API '.$this->ReadAttributeInteger('WatchdogStartMs').' ms');
         } catch (Throwable $e) {
             $this->AmpelTrace('Watchdog-Ausnahme: '.$e->getMessage());
-            $this->WdOff([],is_array($setup??null)?$setup:[]);
+            if ($this->WdSaved()!==[]) $this->WdOff([],is_array($setup??null)?$setup:[]);
             $this->WriteAttributeString('WatchdogSetup','');
             $this->SetStatusText('Ampel nicht bestätigt – '.$e->getMessage());
         } finally {

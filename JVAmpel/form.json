@@ -2,7 +2,7 @@
   "elements": [
     {
       "type": "Label",
-      "caption": "JV Ampel v1.8 – unmittelbarer Farbwechsel, auch bei laufender Watchdog-Abfrage; Ereignisdiagnose."
+      "caption": "JV Ampel v1.9 – Beleuchtungsübernahme nur während der Ampelphase, danach vorherigen Zustand wiederherstellen."
     },
     {
       "type": "CheckBox",
@@ -68,7 +68,7 @@
     },
     {
       "type": "Label",
-      "caption": "Ampel-Signal 1 -> WLED Preset 1 Gelb pulsierend; 2 -> Preset 2 Grün; 3 -> Preset 3 Rot pulsierend; 4 -> Preset 4 Rot statisch. Signal 0 -> WLED AUS."
+      "caption": "Ampel-Signal 1 = Gelb pulsierend, 2 = Grün, 3 = Rot pulsierend, 4 = Rot statisch. Signal 0 = vorherige Beleuchtung wiederherstellen und manuell freigeben (lokaler Watchdog-Modus)."
     },
     {
       "type": "Label",
@@ -76,7 +76,7 @@
     },
     {
       "type": "Label",
-      "caption": "Direkter Signalwechsel; lokaler 250-ms-Signalcheck ohne zusätzlichen WLED-Verkehr. Helle Startphase für Blink/Breathe/Fade. WLED-Kontrolle aktiv ca. 2 s, Ruhe 10 s."
+      "caption": "Erste Ampelfarbe nach einer parallelen Istzustandsabfrage; weitere Farben direkt. Während manueller Beleuchtung keine WLED-Abfragen oder Befehle. Watchdog nur während der Ampelphase."
     },
     {
       "type": "Label",

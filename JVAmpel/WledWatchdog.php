@@ -76,7 +76,9 @@ trait JVWledWatchdogTrait
     private function WdOff(array $docs, array $trusted=[]): void
     {
         $req=[];
+        $owned=$this->WdSaved();
         foreach (self::WD_DEVICES as $side=>$device) {
+            if (!isset($owned[$side]) || ($owned[$side]['restored']??false)) continue;
             // Never write to a different device that happens to use the same address.
             if ($this->WdIdentified($side,$docs[$side]??null) ||
                 (($docs[$side]??null)===null && isset($trusted[$side]))) {
@@ -85,7 +87,7 @@ trait JVWledWatchdogTrait
         }
         if ($req!==[]) $this->WledHttp($req);
         $this->WriteAttributeInteger('WatchdogLastSignal',-1);
-        $this->WriteAttributeInteger('WatchdogLeaseAtMs',0);
+        $this->WriteAttributeString('WatchdogLeaseAtText','0');
         $this->WriteAttributeInteger('WatchdogRetryCount',0);
     }
 
@@ -131,7 +133,15 @@ trait JVWledWatchdogTrait
     {
         $saved=$this->WdSaved();
         if (isset($saved['front'],$saved['rear']) &&
-            !$saved['front']['restored'] && !$saved['rear']['restored']) return true;
+            !$saved['front']['restored'] && !$saved['rear']['restored']) {
+            // A new phase may interrupt release. Reset the staged body flags before
+            // any scene can overwrite a partially restored controller.
+            $dirty=false;
+            foreach ($saved as &$s) if ($s['bodyDone']??false) { $s['bodyDone']=false; $s['releaseSent']=false; $dirty=true; }
+            unset($s);
+            if ($dirty) $this->WdSave($saved);
+            return true;
+        }
         $docs=$this->WdBoth('/json/si');
         foreach (self::WD_DEVICES as $side=>$device) {
             if (!$this->WdIdentified($side,$docs[$side]??null)) return false;
@@ -142,6 +152,8 @@ trait JVWledWatchdogTrait
             }
         }
         if (!$this->WdCurrent($source,$raw)) return false;
+        foreach ($saved as &$s) { $s['bodyDone']=false; $s['releaseSent']=false; }
+        unset($s);
         // Persist both snapshots before any destructive action, including provisioning.
         $this->WdSave($saved);
         $this->AmpelTrace('Beleuchtungszustand vorne/hinten gesichert');
@@ -163,9 +175,60 @@ trait JVWledWatchdogTrait
         return $this->WdCurrent($source,$raw);
     }
 
-    /** Release the phase only for a valid zero signal (or explicit disable).
-     * Restore independently; never touch a successfully released side again
-     * during idle, even if the other controller has lost its connection.
+    /** Check real idle against the configured JVGaragentor feedback, if this
+     * is its actual Signal variable. Generic external signal sources retain
+     * their original contract. A zero caused by lost feedback is not idle.
+     */
+    private function WdZeroConfirmed(int $source,int $raw): bool
+    {
+        if ($raw!==0 || !$this->WdCurrent($source,$raw)) return false;
+        $gate=IPS_GetParent($source);
+        if (!in_array($gate,IPS_GetInstanceListByModuleID(self::GATE_MODULE_ID),true)) return true;
+        try {
+            if (IPS_GetObjectIDByIdent('Signal',$gate)!==$source) return false;
+            if (!IPS_GetProperty($gate,'MotionFeedbackEnabled')) return true;
+            $up=(int)IPS_GetProperty($gate,'MotionOpenVariable');
+            $down=(int)IPS_GetProperty($gate,'MotionCloseVariable');
+            $online=(int)IPS_GetProperty($gate,'MotionOnlineVariable');
+            $endUp=(int)IPS_GetProperty($gate,'EndOpenVariable');
+            $endDown=(int)IPS_GetProperty($gate,'EndCloseVariable');
+            foreach ([$up,$down,$online,$endUp,$endDown] as $id)
+                if (!$this->IsVariable($id,VARIABLETYPE_BOOLEAN)) return false;
+            if (count(array_unique([$up,$down,$online,$endUp,$endDown]))!==5) return false;
+            return GetValueBoolean($online)&&!GetValueBoolean($up)&&!GetValueBoolean($down)&&
+                !(GetValueBoolean($endUp)&&GetValueBoolean($endDown));
+        } catch (Throwable $e) { return false; }
+    }
+
+    private function WdRestoredBody(array $state,array $body): bool
+    {
+        if (($state['on']??null)!==$body['on'] || ($state['bri']??null)!==$body['bri'] ||
+            ($state['pl']??0)>=0 || count($state['seg']??[])!==1) return false;
+        $actual=$state['seg'][0];$expected=$body['seg'][0];
+        foreach (['id','on','bri','col','fx','sx','ix','pal','cct','frz','rev','mi','grp','spc','of','c1','c2','c3','o1','o2','o3'] as $k) {
+            if (!array_key_exists($k,$expected)) continue;
+            $got=$actual[$k]??null;$want=$expected[$k];
+            if ($k==='col' && is_array($got)) {
+                $normalize=static fn(array $colors)=>array_map(static function($color){
+                    if (is_array($color)&&count($color)===3) $color[]=0;
+                    return $color;
+                },$colors);
+                if ($normalize($got)===$normalize($want)) continue;
+            }
+            if ($got!==$want) return false;
+        }
+        return true;
+    }
+
+    private function WdReleased(array $state,array $release): bool
+    {
+        foreach (['send','sgrp','rgrp'] as $k)
+            if (($state['udpn'][$k]??null)!==$release['udpn'][$k]) return false;
+        return ($state['transition']??null)===$release['transition'] && ($state['pl']??0)<0;
+    }
+
+    /** Persist stage progress before releasing UDP. If an ACK is lost, check
+     * whether the operation already succeeded instead of overwriting manual light.
      */
     private function WdRestore(int $source,int $raw,bool $disabled=false): bool
     {
@@ -173,32 +236,53 @@ trait JVWledWatchdogTrait
         if ($saved===[]) return true;
         $allowed=function() use($source,$raw,$disabled): bool {
             return $disabled ? (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog')) :
-                ($raw===0 && $this->WdCurrent($source,$raw));
+                $this->WdZeroConfirmed($source,$raw);
         };
         if (!$allowed()) return false;
         $req=[];
         foreach ($saved as $side=>$s) if (!$s['restored']) $req[$side]=['path'=>'/json/si'];
         if ($req===[]) { $this->WdSave([]); return true; }
-        $docs=$this->WledHttp($req); $req=[];
-        foreach ($saved as $side=>$s) if (!$s['restored'] && $this->WdIdentified($side,$docs[$side]??null))
-            $req[$side]=['path'=>'/json/state','body'=>$s['body']];
+        $docs=$this->WledHttp($req); $req=[];$release=[];
+        foreach ($saved as $side=>&$s) {
+            if ($s['restored'] || !$this->WdIdentified($side,$docs[$side]??null)) continue;
+            $state=$docs[$side]['state'];
+            if (($s['bodyDone']??false) && ($s['releaseSent']??false) && $this->WdReleased($state,$s['release'])) {
+                $s['restored']=true;continue;
+            }
+            if (!($s['bodyDone']??false) && $this->WdRestoredBody($state,$s['body'])) $s['bodyDone']=true;
+            if ($s['bodyDone']??false) $release[$side]=['path'=>'/json/state','body'=>$s['release']];
+            else $req[$side]=['path'=>'/json/state','body'=>$s['body']];
+        }
+        unset($s);
+        $this->WdSave($saved);
         if (!$allowed()) return false;
-        $res=$req===[]?[]:$this->WledHttp($req);
-        // Keep UDP isolated while restoring both individual colors; then restore
-        // each controller's original sync groups without broadcasting a scene.
-        $release=[];
-        foreach ($req as $side=>$unused) if (($res[$side]['success']??false)===true)
-            $release[$side]=['path'=>'/json/state','body'=>$saved[$side]['release']];
+        if ($req!==[]) {
+            $this->WledHttp($req);
+            // A positive ACK alone is not proof of actual color or power.
+            $verify=$this->WledHttp(array_map(static fn($v)=>['path'=>'/json/si'],$req));
+            foreach ($req as $side=>$unused) if ($this->WdIdentified($side,$verify[$side]??null) &&
+                $this->WdRestoredBody($verify[$side]['state'],$saved[$side]['body'])) {
+                $saved[$side]['bodyDone']=true;
+                $release[$side]=['path'=>'/json/state','body'=>$saved[$side]['release']];
+            }
+            $this->WdSave($saved);
+        }
         if (!$allowed()) return false;
-        $ack=$release===[]?[]:$this->WledHttp($release);
-        foreach ($release as $side=>$unused) if (($ack[$side]['success']??false)===true) $saved[$side]['restored']=true;
+        if ($release!==[]) {
+            foreach ($release as $side=>$unused) $saved[$side]['releaseSent']=true;
+            $this->WdSave($saved);
+            $this->WledHttp($release);
+            $verify=$this->WledHttp(array_map(static fn($v)=>['path'=>'/json/si'],$release));
+            foreach ($release as $side=>$unused) if ($this->WdIdentified($side,$verify[$side]??null) &&
+                $this->WdReleased($verify[$side]['state'],$saved[$side]['release'])) $saved[$side]['restored']=true;
+        }
         $done=true;
         foreach ($saved as $s) if (!$s['restored']) $done=false;
         $this->WdSave($done?[]:$saved);
         $this->WriteAttributeInteger('WatchdogLastSignal',-1);
-        $this->WriteAttributeInteger('WatchdogLeaseAtMs',0);
+        $this->WriteAttributeString('WatchdogLeaseAtText','0');
         $this->WriteAttributeInteger('WatchdogRetryCount',0);
-        if ($done) $this->AmpelTrace('Ampel beendet – vorherige Beleuchtung wiederhergestellt, manuell frei');
+        if ($done) $this->AmpelTrace('Ampel beendet – vorherige Beleuchtung bestätigt, manuell frei');
         return $done;
     }
 
@@ -279,9 +363,9 @@ trait JVWledWatchdogTrait
         return '';
     }
 
-    private function WdNowMs(): int
+    private function WdNowMs(): float
     {
-        return (int)floor(microtime(true)*1000);
+        return floor(microtime(true)*1000);
     }
 
     /** At most one read/renewal retry inside the already granted local lease.
@@ -289,7 +373,7 @@ trait JVWledWatchdogTrait
      */
     private function WdRetry(int $source,int $raw,int $signal,string $reason): bool
     {
-        $age=$this->WdNowMs()-$this->ReadAttributeInteger('WatchdogLeaseAtMs');
+        $age=$this->WdNowMs()-(float)$this->ReadAttributeString('WatchdogLeaseAtText');
         if ($signal<=0 || $this->ReadAttributeInteger('WatchdogLastSignal')!==$signal ||
             $this->ReadAttributeInteger('WatchdogRetryCount')!==0 || $age<0 || $age>3000 ||
             !$this->WdCurrent($source,$raw)) return false;
@@ -300,9 +384,9 @@ trait JVWledWatchdogTrait
         return true;
     }
 
-    private function WdLeaseAccepted(int $startedMs): void
+    private function WdLeaseAccepted(float $startedMs): void
     {
-        $this->WriteAttributeInteger('WatchdogLeaseAtMs',$startedMs);
+        $this->WriteAttributeString('WatchdogLeaseAtText',sprintf('%.0f',$startedMs));
         $this->WriteAttributeInteger('WatchdogLastSent',time());
         $this->WriteAttributeInteger('WatchdogRetryCount',0);
     }
@@ -422,7 +506,7 @@ trait JVWledWatchdogTrait
                     $this->SetTimerInterval('Synchronize',10000);
                     return;
                 }
-                if ($disabled || ($raw===0 && $this->WdCurrent($source,$raw))) {
+                if ($disabled || $this->WdZeroConfirmed($source,$raw)) {
                     $done=$this->WdRestore($source,$raw,$disabled);
                     $this->SetStatusText($done?'Ampel beendet – Beleuchtung manuell frei':'Beleuchtung: Wiederherstellung ausstehend');
                     $this->SetTimerInterval('Synchronize',$done?10000:1000);
@@ -430,7 +514,7 @@ trait JVWledWatchdogTrait
                 }
                 // Invalid/offline source: fail dark during ownership, but retain the
                 // original lighting until a valid zero arrives. Never police idle.
-                if ($last!==-1) $this->WdOff([],$setup);
+                if ($last!==-1 || $this->ReadAttributeString('WatchdogLeaseAtText')!=='0') $this->WdOff([],$setup);
                 $this->SetStatusText($note.'Ampel gestört – Wiederherstellung wartet auf gültiges Torsignal');
                 return;
             }
@@ -535,7 +619,7 @@ trait JVWledWatchdogTrait
                 return;
             }
             if ($this->ReadAttributeInteger('WatchdogRetryCount')>0) {
-                $age=$this->WdNowMs()-$this->ReadAttributeInteger('WatchdogLeaseAtMs');
+                $age=$this->WdNowMs()-(float)$this->ReadAttributeString('WatchdogLeaseAtText');
                 // Leave room for the bounded 700 ms POST even after a delayed timer.
                 if ($age<0 || $age>4200) {
                     $this->AmpelTrace('Signal '.$signal.' – Nachprüfung zu spät für vorhandenen Watchdog; AUS');

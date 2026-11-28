@@ -39,6 +39,7 @@ function IPS_InstanceExists(int $id): bool {
         in_array($id, $GLOBALS['simLCNModules'], true) || isset($GLOBALS['simWledInstances'][$id]);
 }
 function IPS_GetInstance(int $id): array { return $GLOBALS['simWledInstances'][$id]; }
+function IPS_GetProperty(int $id,string $name): mixed {return $GLOBALS['simGateProps'][$id][$name]??null;}
 function IPS_ObjectExists(int $id): bool {
     return IPS_VariableExists($id) ||
         in_array($id, $GLOBALS['simLCNModules'], true) ||
@@ -583,7 +584,7 @@ check($realGate->values['Position'] === 'ZU' && $realGate->values['Signal'] === 
     'Wiederhergestellte Zuordnung zeigt bestätigte Endlage ohne Schein-Nachleuchten');
 // JSON-Watchdog: emulate WLED API (not actual firmware or LED timing).
 class WdTestAmpel extends JVAmpel {
-    public array $docs=[], $presets=[], $requests=[], $dropReads=[], $dropRenewals=[];
+    public array $docs=[], $presets=[], $requests=[], $dropReads=[], $dropRenewals=[], $dropReleaseVerify=[], $ignoreRestore=[];
     public function initWd(): void {
         foreach (['front'=>'8c8c290df2ec','rear'=>'007007c90d6c'] as $side=>$mac) {
             $this->docs[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$mac,'leds'=>['count'=>1,'bootps'=>0],'fs'=>['pmt'=>1]],'state'=>['on'=>false,'bri'=>255,'pl'=>-1,'nl'=>['on'=>false],'udpn'=>['send'=>false,'sgrp'=>0,'rgrp'=>0],'seg'=>[['id'=>0,'on'=>true,'frz'=>false,'col'=>[[120,100,80,0],[0,0,0,0],[0,0,0,0]],'fx'=>0,'sx'=>128,'ix'=>128,'pal'=>0]],'transition'=>7]];
@@ -600,13 +601,15 @@ class WdTestAmpel extends JVAmpel {
             if ($req['path']==='/json/si') { if (($this->dropReads[$side]??0)>0) { $this->dropReads[$side]--; $r[$side]=null; } else $r[$side]=$this->docs[$side]; continue; }
             if ($req['path']==='/presets.json') { $r[$side]=$this->presets[$side]; continue; }
             $b=$req['body']; $s=&$this->docs[$side]['state'];
+            if (($b['playlist']['ps']??null)===[] && isset($b['seg']) && ($this->ignoreRestore[$side]??0)>0) { $this->ignoreRestore[$side]--; $r[$side]=['success'=>true];unset($s);continue; }
+            if (isset($b['transition'],$b['udpn']) && !isset($b['on'],$b['playlist'],$b['seg']) && ($this->dropReleaseVerify[$side]??0)>0) { $this->dropReleaseVerify[$side]--; $this->dropReads[$side]=1; }
             if (isset($b['playlist']) && !isset($b['seg']) && ($b['playlist']['ps']??[])!==[] && ($this->dropRenewals[$side]??0)>0) { $this->dropRenewals[$side]--; $r[$side]=null; unset($s); continue; }
             if (isset($b['psave'])) {
                 $id=$b['psave']; $save=$b; unset($save['psave'],$save['o'],$save['bootps']);
                 $this->presets[$side][$id]=$save; $this->docs[$side]['info']['fs']['pmt']++;
                 if (isset($b['bootps'])) $this->docs[$side]['info']['leds']['bootps']=$b['bootps'];
             }
-            foreach (['on','bri','seg','nl','udpn'] as $k) if (isset($b[$k])) $s[$k]=$b[$k];
+            foreach (['on','bri','seg','nl','udpn','transition'] as $k) if (isset($b[$k])) $s[$k]=$b[$k];
             if (isset($b['playlist'])) $s['pl']=$b['playlist']['ps']===[]?-1:0;
             $r[$side]=['success'=>true]; unset($s);
         }
@@ -960,7 +963,7 @@ $stable->docs['front']['state']['seg'][0]['col'][0]=[255,0,0,0];$stable->Sync();
 check(!$stable->docs['front']['state']['on']&&!$stable->docs['rear']['state']['on'],'Real wrong color still fails dark immediately');
 check(str_contains($stable->values['AmpelDiagnose'],'Segment col'),'Exact discrepancy logged');
 $stable->Sync();$stable->Sync();
-$stable->dropReads['rear']=1;$stable->attrs['WatchdogLeaseAtMs']=(int)(microtime(true)*1000)-4000;$stable->Sync();
+$stable->dropReads['rear']=1;$stable->attrs['WatchdogLeaseAtText']=sprintf('%.0f',microtime(true)*1000-4000);$stable->Sync();
 check(!$stable->docs['front']['state']['on'],'No retry outside remaining lease budget');
 $stable->Sync();$stable->Sync();$stable->Sync();
 $stable->dropReads['front']=1;$GLOBALS['simVars'][80004]['value']=0;$stable->Sync();
@@ -988,7 +991,7 @@ $red->messages=[];$red->ApplyChanges();
 check(($red->messages[80004]??0)===VM_UPDATE,'ApplyChanges restores existing amp event subscription');
 $red->Sync();$red->dropReads['rear']=1;$red->Sync();
 check($red->attrs['WatchdogRetryCount']===1,'Retry armed before delay');
-$red->attrs['WatchdogLeaseAtMs']=(int)(microtime(true)*1000)-4300;$red->requests=[];$red->Sync();
+$red->attrs['WatchdogLeaseAtText']=sprintf('%.0f',microtime(true)*1000-4300);$red->requests=[];$red->Sync();
 check(!$red->docs['front']['state']['on']&&!$red->docs['rear']['state']['on'],'Late retry fails dark without extending expired budget');
 foreach($red->requests as $batch) foreach($batch as $req)
     check(!isset($req['body']['playlist']) || $req['body']['playlist']['ps']===[],'Late retry never renews lease');
@@ -1175,5 +1178,46 @@ check(!$ambient->docs['front']['state']['on'] && $ambient->attrs['WatchdogSavedL
 $ambient->docs['front']['state']['on']=true;$ambient->requests=[];$ambient->Sync();
 check($ambient->docs['front']['state']['on'] && $ambient->docs['rear']['state']['on']&&$ambient->attrs['WatchdogSavedLighting']==='','Retry restores only pending side, never overwrites new manual front state');
 foreach($ambient->requests as $batch)check(!isset($batch['front']),'Released side receives no retry');
+
+
+// Audit: lost ACK/readback after release never replays the old manual color.
+resetHardware();mkVar(80004,VARIABLETYPE_INTEGER,0,false);
+$audit=new WdTestAmpel();$audit->Create();$audit->initWd();
+$audit->props['SignalVariable']=80004;$audit->props['EnableAmpel']=true;
+$audit->docs['front']['state']['on']=true;
+$audit->docs['front']['state']['udpn']=['send'=>true,'sgrp'=>1,'rgrp'=>1];
+$audit->ApplyChanges();$GLOBALS['simVars'][80004]['value']=1;$audit->Sync();
+check(is_string($audit->attrs['WatchdogLeaseAtText']) && (float)$audit->attrs['WatchdogLeaseAtText']>2147483647 && $audit->attrs['WatchdogLeaseAtMs']===0,'Watchdog time portable');
+$audit->dropReleaseVerify['front']=1;$GLOBALS['simVars'][80004]['value']=0;$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']!=='','Unverified release remains recorded');
+$audit->docs['front']['state']['seg'][0]['col'][0]=[11,22,33,44];$audit->requests=[];$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']===''&&$audit->docs['front']['state']['seg'][0]['col'][0]===[11,22,33,44],'Readback confirms previous release without overwriting manual color');
+foreach ($audit->requests as $batch) foreach ($batch as $req) check(!isset($req['body']),'Lost release readback retry is read-only when already released');
+$GLOBALS['simVars'][80004]['value']=3;$audit->Sync();
+$audit->ignoreRestore['front']=1;$GLOBALS['simVars'][80004]['value']=0;$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']!=='','False positive write ACK is not sufficient');
+$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']===''&&$audit->docs['front']['state']['seg'][0]['col'][0]===[11,22,33,44],'Retry verifies original color');
+$GLOBALS['simVars'][80004]['value']=1;$audit->Sync();
+$audit->dropReads['rear']=1;$GLOBALS['simVars'][80004]['value']=0;$audit->Sync();
+$audit->docs['front']['state']['seg'][0]['col'][0]=[45,67,89,0];
+$GLOBALS['simVars'][80004]['value']=3;$audit->Sync();
+$GLOBALS['simVars'][80004]['value']=0;$audit->Sync();
+check($audit->docs['front']['state']['seg'][0]['col'][0]===[45,67,89,0]&&$audit->attrs['WatchdogSavedLighting']==='','New phase during partial release captures already released side afresh');
+$GLOBALS['simVars'][80004]['value']=1;$audit->Sync();$originalSaved=$audit->attrs['WatchdogSavedLighting'];
+$audit->ApplyChanges();
+check($audit->attrs['WatchdogSavedLighting']===$originalSaved,'ApplyChanges during active phase retains original backup');
+$GLOBALS['simVars'][80004]['value']=0;$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']==='','Restore after reapply');
+$GLOBALS['simGateInstances']=[15957];$GLOBALS['simGateSignals']=[15957=>80004];$GLOBALS['simLCNParents'][80004]=15957;
+$GLOBALS['simGateProps'][15957]=['MotionFeedbackEnabled'=>true,'MotionOpenVariable'=>36019,'MotionCloseVariable'=>41452,'MotionOnlineVariable'=>53400,'EndOpenVariable'=>13220,'EndCloseVariable'=>21923];
+foreach([36019,41452,53400,13220,21923] as $id)mkVar($id,VARIABLETYPE_BOOLEAN,$id===53400,false);
+$GLOBALS['simVars'][80004]['value']=3;$GLOBALS['simVars'][41452]['value']=true;$audit->Sync();
+$GLOBALS['simVars'][53400]['value']=false;$GLOBALS['simVars'][80004]['value']=0;$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']!==''&&!$audit->docs['front']['state']['on'],'Zero caused by i4 outage does not release ambient light');
+$GLOBALS['simVars'][53400]['value']=true;$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']!=='','Zero while motion still active not accepted');
+$GLOBALS['simVars'][41452]['value']=false;$audit->Sync();
+check($audit->attrs['WatchdogSavedLighting']===''&&$audit->docs['front']['state']['on'],'Confirmed standstill releases ambient after feedback recovers');
 
 echo "PASS $cnt Prüfungen, Testsimulation ohne echte Tor-/WLED-Hardware.\n";

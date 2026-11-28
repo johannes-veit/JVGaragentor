@@ -19,7 +19,8 @@ class JVAmpel extends IPSModuleStrict
         $this->RegisterAttributeString('WatchdogSavedLighting', '');
         $this->RegisterAttributeInteger('WatchdogLastSignal', -1);
         $this->RegisterAttributeInteger('WatchdogLastSent', 0);
-        $this->RegisterAttributeInteger('WatchdogLeaseAtMs', 0);
+        $this->RegisterAttributeInteger('WatchdogLeaseAtMs', 0); // retained for compatibility
+        $this->RegisterAttributeString('WatchdogLeaseAtText', '0');
         $this->RegisterAttributeInteger('WatchdogRetryCount', 0);
         $this->RegisterAttributeBoolean('WatchdogPending', false);
         $this->RegisterAttributeString('AmpelTraceLast', '');
@@ -127,7 +128,7 @@ class JVAmpel extends IPSModuleStrict
         $this->WriteAttributeInteger('LastFrontSignal', -1);
         $this->WriteAttributeInteger('LastRearSignal', -1);
         $this->WriteAttributeInteger('WatchdogLastSignal', -1);
-        $this->WriteAttributeInteger('WatchdogLeaseAtMs', 0);
+        $this->WriteAttributeString('WatchdogLeaseAtText', '0');
         $this->WriteAttributeInteger('WatchdogRetryCount', 0);
         $this->SetTimerInterval('Synchronize', 10000);
         $this->SetTimerInterval('FastSignal', $this->ReadPropertyBoolean('EnableAmpel') ? 250 : 0);

@@ -1,3 +1,7 @@
+## v1.2.23 – Audit Beleuchtungsrückgabe
+
+Rückgabe in zwei persistenten Stufen mit tatsächlicher Rücklesung: Lichtzustand, dann UDP/Übergang. Bereits freigegebene Seiten bleiben bei Wiederholung unberührt, neue Ampelphase übernimmt sie frisch. Bei bekannter JVGaragentor-Signalquelle muss tatsächlicher Stillstand und gültige Rückmeldung vorliegen, nicht lediglich ein Fehler-Signal 0. Watchdog-Millisekunden plattformunabhängig gespeichert. Bestehende UDP-Konfiguration wird nicht geraten oder automatisch geändert. Kein Eingriff in Torsteuerung, Kachel oder vorhandene Eigenschaften. Hardwareprüfung weiterhin erforderlich.
+
 ## v1.2.22 – Beleuchtung außerhalb der Ampelphase
 
 Im lokalen Watchdog-Modus bei Signal 0 keine WLED-Abfragen oder Befehle, außer einer noch ausstehenden einmaligen Wiederherstellung. Vor der ersten Ampelfarbe wird der Istzustand beider Controller gesichert (Ein/Aus, Helligkeit, Farbe/CCT, Effekt, Segmentparameter, UDP-Sync); bei Farbwechseln bleibt er erhalten. Rückgabe nach gültigem Signal 0, bei Teilausfall nur offene Seite erneut versuchen. Lokaler 5-s-Watchdog bleibt während der Ampelphase aktiv; Boot-AUS unverändert. Erste Farbe benötigt eine zusätzliche parallele Istabfrage. Laufende externe Playlists/Realtime-Streams werden nicht übernommen; Altmodus ohne Watchdog bleibt unverändert. Keine Änderung der Torsteuerung oder Kachel.

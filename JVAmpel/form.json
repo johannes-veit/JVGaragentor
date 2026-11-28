@@ -2,7 +2,7 @@
   "elements": [
     {
       "type": "Label",
-      "caption": "JV Ampel v1.9 – Beleuchtungsübernahme nur während der Ampelphase, danach vorherigen Zustand wiederherstellen."
+      "caption": "JV Ampel v1.10 – Beleuchtungsübernahme nur während der Ampelphase, danach vorherigen Zustand wiederherstellen."
     },
     {
       "type": "CheckBox",

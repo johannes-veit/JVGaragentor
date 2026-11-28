@@ -172,7 +172,7 @@ trait JVWledWatchdogTrait
         $saved=$this->WdSaved();
         if ($saved===[]) return true;
         $allowed=function() use($source,$raw,$disabled): bool {
-            return $disabled ? !$this->ReadPropertyBoolean('EnableAmpel') :
+            return $disabled ? (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog')) :
                 ($raw===0 && $this->WdCurrent($source,$raw));
         };
         if (!$allowed()) return false;
@@ -415,7 +415,7 @@ trait JVWledWatchdogTrait
             if (!is_array($setup)) $setup=[];
             $last=$this->ReadAttributeInteger('WatchdogLastSignal');
             $this->SetTimerInterval('Synchronize',2000);
-            $disabled=!$this->ReadPropertyBoolean('EnableAmpel');
+            $disabled=!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog');
             if ($signal===0 || $disabled) {
                 if ($this->WdSaved()===[]) {
                     $this->SetStatusText($note.($disabled?'Automatik AUS':'Ampel inaktiv – Beleuchtung manuell frei'));
@@ -563,8 +563,13 @@ trait JVWledWatchdogTrait
             $this->SetStatusText('Signal '.$signal.' – vorne/hinten synchron (Farbe, Effekt, Helligkeit, Watchdog) | Start-API '.$this->ReadAttributeInteger('WatchdogStartMs').' ms');
         } catch (Throwable $e) {
             $this->AmpelTrace('Watchdog-Ausnahme: '.$e->getMessage());
-            if ($this->WdSaved()!==[]) $this->WdOff([],is_array($setup??null)?$setup:[]);
-            $this->WriteAttributeString('WatchdogSetup','');
+            // A release exception must not touch a side already returned to manual control.
+            if ($signal>0 && !($disabled??false) && $this->WdSaved()!==[]) {
+                $this->WdOff([],is_array($setup??null)?$setup:[]);
+                $this->WriteAttributeString('WatchdogSetup','');
+            } else {
+                $this->SetTimerInterval('Synchronize',1000);
+            }
             $this->SetStatusText('Ampel nicht bestätigt – '.$e->getMessage());
         } finally {
             if ($this->ReadAttributeBoolean('WatchdogPending')) $this->SetTimerInterval('Synchronize',250);

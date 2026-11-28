@@ -964,7 +964,9 @@ $stable->dropReads['rear']=1;$stable->attrs['WatchdogLeaseAtMs']=(int)(microtime
 check(!$stable->docs['front']['state']['on'],'No retry outside remaining lease budget');
 $stable->Sync();$stable->Sync();$stable->Sync();
 $stable->dropReads['front']=1;$GLOBALS['simVars'][80004]['value']=0;$stable->Sync();
-check(!$stable->docs['front']['state']['on']&&!$stable->docs['rear']['state']['on'],'Actual source OFF never delayed by timeout grace');
+check(!$stable->docs['rear']['state']['on'] && $stable->attrs['WatchdogSavedLighting']!=='','On release, reachable side restored immediately and unavailable side pending');
+$stable->Sync();
+check(!$stable->docs['front']['state']['on']&&!$stable->docs['rear']['state']['on']&&$stable->attrs['WatchdogSavedLighting']==='','Release completes on first successful retry without further lease renewal');
 // Same fault scenario for red: unchanged signal and renewal must not replay its scene.
 resetHardware();mkVar(80004,VARIABLETYPE_INTEGER,0,false);
 $red=new WdTestAmpel();$red->Create();$red->initWd();
@@ -1026,7 +1028,7 @@ foreach ([1,2,3,4,1,3,2,4] as $signal) {
     $fast->MessageSink(time(),80004,VM_UPDATE,[]);
     $batch=[];
     foreach($fast->requests as $candidate) if(isset($candidate['front']['body']['seg'],$candidate['rear']['body']['seg'])) { $batch=$candidate;break; }
-    if($signal!==1 || $fast->attrs['WatchdogLastSignal']===1) check($batch!==[],'Scene POST exists');
+    check($batch!==[],'Scene POST exists');
     check(isset($batch['front'],$batch['rear']),'Both controllers receive immediate signal '.$signal);
     foreach ($batch as $req) {
         $body=$req['body']??[];

@@ -16,6 +16,7 @@ class JVAmpel extends IPSModuleStrict
         $this->RegisterPropertyBoolean('EnableAmpel', false);
         $this->RegisterPropertyBoolean('UseLocalWatchdog', true);
         $this->RegisterAttributeInteger('CentralOffUntil', 0);
+        $this->RegisterAttributeBoolean('CentralOffSnapshotOnly', false);
         $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
         IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
         $this->RegisterAttributeString('WatchdogSetup', '');
@@ -168,6 +169,7 @@ class JVAmpel extends IPSModuleStrict
     public function QueueCentralOff(): bool
     {
         if (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog')) return false;
+        $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
         $this->WriteAttributeInteger('CentralOffUntil', time()+180);
         $this->SetValue('CentralOffStatus','AUS wartet');
         $this->SetTimerInterval('Synchronize',250);
@@ -201,6 +203,11 @@ class JVAmpel extends IPSModuleStrict
     {
         $source = $this->UpdateSignalSubscription();
         if (!$this->ReadPropertyBoolean('EnableAmpel')) {
+            if ($this->ReadAttributeInteger('CentralOffUntil')>0) {
+                $this->WriteAttributeInteger('CentralOffUntil',0);
+                $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
+                $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+            }
             if ($this->WdSaved()!==[]) { $this->SyncWatchdog($source,0,0,''); return; }
             $this->WriteAttributeInteger('LastFrontSignal', -1);
             $this->WriteAttributeInteger('LastRearSignal', -1);

@@ -73,8 +73,17 @@ foreach([false,true] as $front)foreach([false,true] as $rear)foreach([false,true
     check(count($s->posts)===0,'active snapshot cannot write');
     foreach($after as $side=>$data){
         check($data['body']['bri']===$before[$side]['body']['bri']&&$data['body']['seg']===$before[$side]['body']['seg']&&$data['release']===$before[$side]['release'],'preserve color and UDP');
-        if($before[$side]['restored'])check($data['restored']===true,'must not revoke previously restored controller');
+        if($partial)check($data===$before[$side],'partial restoration unchanged');
         else check($data['body']['on']===false,'snapshot off');
     }
+    check(($s->a['CentralOffUntil']>0)===$partial,'partial request deferred');
+    if($partial){$s->saved([]);$s->idle=true;$s->idleOff(21125,0);check($s->v['CentralOffStatus']==='AUS bestätigt','after release both off');}
+}
+for($i=0;$i<1000;$i++){
+    $s=new Sim();$s->docs['front']['state']['on']=($i%2===0);$s->docs['rear']['state']['on']=($i%3===0);
+    $s->idleOff(21125,0);$n=count($s->posts);
+    for($j=0;$j<10;$j++)$s->idleOff(21125,0);
+    check(count($s->posts)===$n && $n<=2,'burst no repeated post');
+    check($locks===[],'all semaphores released');
 }
 echo "Central-off checks: ".$checks."\n";

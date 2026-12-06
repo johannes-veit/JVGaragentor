@@ -5,22 +5,19 @@ $locks=[];$count=0;
 function IPS_SemaphoreEnter($name,$timeout){global $locks;if(isset($locks[$name]))return false;$locks[$name]=true;return true;}
 function IPS_SemaphoreLeave($name){global $locks;unset($locks[$name]);}
 function check($ok,$msg){global $count;$count++;if(!$ok)throw new RuntimeException($msg);}
-$vars=[21125=>0,17585=>true,53400=>true,36019=>false,41452=>false,13220=>false,21923=>true,23120=>false,11571=>false,28550=>true,29605=>false,16055=>false];
-$props=['MotionFeedbackEnabled'=>true,'MotionOnlineVariable'=>53400,'MotionOpenVariable'=>36019,'MotionCloseVariable'=>41452,'EndOpenVariable'=>13220,'EndCloseVariable'=>21923,'RelayOpenVariable'=>23120,'RelayCloseVariable'=>11571,'RelayStopVariable'=>28550];
-$states=[12345=>102,12346=>102];$gateList=[15957];
+$vars=[21125=>0,17585=>true,53400=>true,36019=>false,41452=>false,13220=>false,21923=>true];
+$props=['MotionFeedbackEnabled'=>true,'MotionOnlineVariable'=>53400,'MotionOpenVariable'=>36019,'MotionCloseVariable'=>41452,'EndOpenVariable'=>13220,'EndCloseVariable'=>21923];
 function IPS_VariableExists($id){global $vars;return array_key_exists($id,$vars);}
 function IPS_GetVariable($id){global $vars;return ['VariableType'=>is_bool($vars[$id])?VARIABLETYPE_BOOLEAN:VARIABLETYPE_INTEGER];}
 function GetValueBoolean($id){global $vars;return $vars[$id];}
 function GetValueInteger($id){global $vars;return $vars[$id];}
-function IPS_GetParent($id){return [21125=>15957,29605=>12345,16055=>12346][$id]??0;}
+function IPS_GetParent($id){return 15957;}
 function IPS_GetProperty($id,$name){global $props;return $props[$name]??null;}
-function IPS_GetInstanceListByModuleID($id){global $gateList;return $id==='{8193BC5B-9A6A-48A3-A70C-B69A73472328}'?$gateList:[54139];}
+function IPS_GetInstanceListByModuleID($id){return [15957];}
 function IPS_GetObjectIDByIdent($ident,$parent){return 21125;}
-function IPS_InstanceExists($id){global $states;return array_key_exists($id,$states);}
-function IPS_GetInstance($id){global $states;return ['InstanceStatus'=>$states[$id],'ConnectionID'=>0];}
 class IPSModuleStrict{
  public int $InstanceID=59684;
- public array $a=['CentralOffUntil'=>0,'CentralOffSnapshotOnly'=>false,'SubscribedVariable'=>21125,'WatchdogSavedLighting'=>''], $p=['EnableAmpel'=>true,'UseLocalWatchdog'=>true,'GateOnlineVariable'=>17585,'PowerVariable'=>29605,'RearPowerVariable'=>16055],$v=['CentralOffStatus'=>''],$timers=['Synchronize'=>10000,'FastSignal'=>250,'CentralOff'=>0];
+ public array $a=['SubscribedVariable'=>21125,'WatchdogSavedLighting'=>''], $p=['EnableAmpel'=>true,'UseLocalWatchdog'=>true,'GateOnlineVariable'=>17585],$v=['CentralOffStatus'=>'','AmpelDiagnose'=>''],$timers=['Synchronize'=>10000,'FastSignal'=>250];
  public function ReadPropertyBoolean($n){return $this->p[$n]??false;} public function ReadPropertyInteger($n){return $this->p[$n]??0;}
  public function ReadAttributeInteger($n){return $this->a[$n]??0;} public function WriteAttributeInteger($n,$v){$this->a[$n]=$v;}
  public function ReadAttributeBoolean($n){return $this->a[$n]??false;} public function WriteAttributeBoolean($n,$v){$this->a[$n]=$v;}
@@ -30,36 +27,78 @@ class IPSModuleStrict{
 }
 require __DIR__.'/../JVAmpel/module.php';
 class AmpSim extends JVAmpel {
- public array $posts=[]; public int $reads=0;
+ public array $posts=[],$devices=[];public int $reads=0;
+ public bool $rearOffline=false;
+ public function __construct(){
+  foreach(['front','rear'] as $side)$this->devices[$side]=['on'=>true,'bri'=>255,'seg'=>[['id'=>0,'on'=>true,'bri'=>255,'col'=>[[255,0,0,0]],'cct'=>25,'fx'=>0]],'pl'=>-1,'udpn'=>['send'=>false,'sgrp'=>0,'rgrp'=>0],'transition'=>0,'nl'=>['on'=>false]];
+ }
  protected function WledHttp(array $requests):array{
-  global $vars;$out=[];
-  foreach($requests as $side=>$r){$id=$side==='front'?29605:16055;
-   if(isset($r['body'])){$this->posts[]=$r['body'];$vars[$id]=false;$out[$side]=['success'=>true];}
-   else{$this->reads++;$out[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$side==='front'?'8c8c290df2ec':'007007c90d6c','leds'=>['count'=>1]],'state'=>['on'=>$vars[$id],'nl'=>['on'=>false]]];}
+  $out=[];
+  foreach($requests as $side=>$r){
+   if($side==='rear'&&$this->rearOffline){$out[$side]=null;continue;}
+   if(isset($r['body'])){
+    $this->posts[]=[$side,$r['body']];
+    foreach(['on','bri','seg','udpn','transition','nl'] as $key)if(isset($r['body'][$key]))$this->devices[$side][$key]=$r['body'][$key];
+    $out[$side]=['success'=>true];
+   } else {
+    $this->reads++;$out[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$side==='front'?'8c8c290df2ec':'007007c90d6c','leds'=>['count'=>1]],'state'=>$this->devices[$side]];
+   }
   }
   return $out;
  }
+ public function setSaved(array $s):void{$this->a['WatchdogSavedLighting']=json_encode($s);}
+ public function getSaved():array{return json_decode($this->a['WatchdogSavedLighting'],true)?:[];}
 }
-$amp=new AmpSim();$idle=new ReflectionMethod($amp,'WdCentralIdleAllowed');
-foreach([0,1,2,3,4] as $signal)foreach([false,true] as $gateOnline)foreach([false,true] as $motionOnline)foreach([false,true] as $movingUp)foreach([false,true] as $movingDown)foreach([false,true] as $relayUp)foreach([false,true] as $relayDown)foreach([false,true] as $stop) {
- $vars[21125]=$signal;$vars[17585]=$gateOnline;$vars[53400]=$motionOnline;$vars[36019]=$movingUp;$vars[41452]=$movingDown;$vars[23120]=$relayUp;$vars[11571]=$relayDown;$vars[28550]=$stop;
- $expected=$signal===0&&$gateOnline&&$motionOnline&&!$movingUp&&!$movingDown&&!$relayUp&&!$relayDown&&$stop;
- check($idle->invoke($amp,21125,$signal)===$expected,'real idle guard');
+function savedState(bool $front,bool $rear,bool $partial=false):array{
+ $out=[];
+ foreach(['front'=>$front,'rear'=>$rear] as $side=>$on){
+  $body=['on'=>$on,'bri'=>123,'seg'=>[['id'=>0,'on'=>true,'bri'=>180,'col'=>[[3,5,7,0]],'fx'=>0,'cct'=>201]],'nl'=>['on'=>false],'transition'=>0,'udpn'=>['send'=>false,'sgrp'=>0,'rgrp'=>0]];
+  $out[$side]=['body'=>$body,'release'=>['udpn'=>['send'=>true,'sgrp'=>1,'rgrp'=>1],'transition'=>7],'restored'=>$partial&&$side==='front','bodyDone'=>$partial&&$side==='front','releaseSent'=>$partial&&$side==='front'];
+ }
+ return $out;
 }
-$vars=[21125=>0,17585=>true,53400=>true,36019=>false,41452=>false,13220=>false,21923=>true,23120=>false,11571=>false,28550=>true,29605=>false,16055=>false];
-foreach([false,true] as $front)foreach([false,true] as $rear)foreach([102,104] as $frontConn)foreach([102,104] as $rearConn){
- $vars[29605]=$front;$vars[16055]=$rear;$states=[12345=>$frontConn,12346=>$rearConn];
- $expected=($front&&$frontConn===102)||($rear&&$rearConn===102)?1:($frontConn===102&&$rearConn===102?0:-1);
- check($amp->GetCentralLightingState()===$expected,'online/offline status truth table');
+foreach([1,2,3,4] as $signal)foreach([false,true] as $front)foreach([false,true] as $rear)foreach([false,true] as $partial){
+ $vars[21125]=$signal;$vars[17585]=true;$a=new AmpSim();$before=savedState($front,$rear,$partial);$a->setSaved($before);
+ check($a->GetCentralLightingState()===($partial?-1:($front||$rear?1:0)),'logical status before');
+ $result=$a->SetCentralOffSnapshot();$after=$a->getSaved();
+ check($a->reads===0&&$a->posts===[],'active snapshot never sends HTTP');
+ check($a->timers===['Synchronize'=>10000,'FastSignal'=>250],'amp cadence unchanged');
+ if($partial){check($result===''&&$after===$before,'partial release cannot be retaken');continue;}
+ check(json_decode($result,true)===[$front,$rear],'original power mask');
+ foreach($after as $side=>$s){
+  check($s['body']['on']===false,'manual snapshot off');
+  $s['body']['on']=$before[$side]['body']['on'];
+  check($s['body']===$before[$side]['body']&&$s['release']===$before[$side]['release'],'preserve color CCT brightness UDP');
+ }
+ check($a->GetCentralLightingState()===0&&$a->v['CentralOffStatus']==='AUS nach Ampel','logical off pending restore');
+ $vars[21125]=0;$restore=new ReflectionMethod($a,'WdRestore');
+ check($restore->invoke($a,21125,0)===true,'original restoration completed');
+ check($a->getSaved()===[]&&$a->v['CentralOffStatus']==='AUS bestätigt','no orphan pending after confirmed restoration');
+ foreach(['front','rear'] as $side){
+  check($a->devices[$side]['on']===false,'restored physical off');
+  check($a->devices[$side]['bri']===123&&$a->devices[$side]['seg']===$before[$side]['body']['seg'],'restore actual original color and brightness');
+  check($a->devices[$side]['udpn']===$before[$side]['release']['udpn'],'restore original sync');
+ }
+ check($a->GetCentralLightingState()===-2,'idle delegates verified status');
 }
-$states=[12345=>102,12346=>102];$vars[29605]=true;$vars[16055]=true;
-check($amp->QueueCentralOff(),'queue accepted');$until=$amp->a['CentralOffUntil'];
-for($i=0;$i<20;$i++)check($amp->QueueCentralOff()&&$amp->a['CentralOffUntil']===$until,'coalesce duplicate queue');
-check($amp->timers['Synchronize']===10000&&$amp->timers['FastSignal']===250&&$amp->timers['CentralOff']===250,'original amp timers unchanged');
-check($amp->GetCentralLightingState()===-1,'pending status unknown');
-$amp->ProcessCentralOff();check(count($amp->posts)===2&&$amp->GetCentralLightingState()===0&&$amp->timers['CentralOff']===0,'real idle process');
-$amp->ProcessCentralOff();check(count($amp->posts)===2,'no idle replay');
-$vars[21125]=3;check($amp->QueueCentralOff(),'active request accepted');$before=$amp->reads;$amp->ProcessCentralOff();
-check($amp->reads===$before&&count($amp->posts)===2&&$amp->a['CentralOffUntil']>0,'active timer never queries WLED');
-$amp->a['CentralOffUntil']=time()-1;$amp->ProcessCentralOff();check($amp->timers['CentralOff']===0&&$amp->v['CentralOffStatus']==='AUS nicht bestätigt','expired no replay');
-echo "Ampel integration checks: $count\n";
+foreach([0,-1,1,2,3,4] as $signal)foreach([false,true] as $online)foreach([false,true] as $enabled)foreach([false,true] as $owned)foreach([false,true] as $busy){
+ $vars[21125]=$signal;$vars[17585]=$online;$a=new AmpSim();$a->p['EnableAmpel']=$enabled;
+ if($owned)$a->setSaved(savedState(true,false));
+ if($busy)$locks['JVWledWatchdog59684']=true;
+ $before=$a->getSaved();
+ $expected=in_array($signal,[1,2,3,4],true)&&$online&&$enabled&&$owned&&!$busy;
+ check(($a->SetCentralOffSnapshot()!=='')===$expected,'snapshot permission truth table');
+ if(!$expected)check($a->getSaved()===$before,'no mutation when blocked');
+ check($a->posts===[]&&$a->reads===0,'no direct network');
+ unset($locks['JVWledWatchdog59684']);check($locks===[],'no leaked lock');
+}
+$vars[21125]=3;$vars[17585]=true;$a=new AmpSim();$a->setSaved(savedState(true,true));check($a->SetCentralOffSnapshot()!=='','active accepted');
+$vars[21125]=0;$a->rearOffline=true;$restore=new ReflectionMethod($a,'WdRestore');
+check($restore->invoke($a,21125,0)===false,'partial failure not confirmed');
+check($a->v['CentralOffStatus']==='AUS nach Ampel'&&$a->getSaved()!==[],'restore still pending only actual owner');
+check($a->SetCentralOffSnapshot()==='','no new snapshot during release');
+$a->rearOffline=false;check($restore->invoke($a,21125,0)===true,'normal restore resumes');
+check($a->v['CentralOffStatus']==='AUS bestätigt'&&$a->getSaved()===[],'pending resolved');
+$a->v['CentralOffStatus']='AUS wartet';check($a->GetCentralLightingState()===-2,'orphan legacy text cannot block status');
+check(!method_exists($a,'ProcessCentralOff')&&!method_exists($a,'QueueCentralOff'),'no deferred worker exists');
+echo "Ampel snapshot and restoration checks: $count\n";

@@ -15,10 +15,6 @@ class JVAmpel extends IPSModuleStrict
         parent::Create();
         $this->RegisterPropertyBoolean('EnableAmpel', false);
         $this->RegisterPropertyBoolean('UseLocalWatchdog', true);
-        $this->RegisterAttributeInteger('CentralOffUntil', 0);
-        $this->RegisterAttributeBoolean('CentralOffSnapshotOnly', false);
-        $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
-        IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
         $this->RegisterAttributeString('WatchdogSetup', '');
         $this->RegisterAttributeString('WatchdogSavedLighting', '');
         $this->RegisterAttributeInteger('WatchdogLastSignal', -1);
@@ -42,11 +38,12 @@ class JVAmpel extends IPSModuleStrict
         $this->RegisterAttributeInteger('LastRearSignal', -1);
         $this->RegisterAttributeInteger('BlockedGateSignal', -1);
         $this->RegisterAttributeInteger('SubscribedVariable', 0);
+        $this->RegisterVariableString('CentralOffStatus','Zentral AUS RGB intern',[],100);
+        IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'),true);
         $this->RegisterVariableString('AmpelStatus', 'Ampel-Status', [], 0);
         $this->RegisterVariableString('AmpelDiagnose', 'Ampel-Diagnose (letzte Ereignisse)', [], 1);
         $this->RegisterTimer('Synchronize', 10000, 'JVGA_Sync($_IPS["TARGET"]);');
         $this->RegisterTimer('FastSignal', 0, 'JVGA_CheckSignal($_IPS["TARGET"]);');
-        $this->RegisterTimer('CentralOff', 0, 'JVGA_ProcessCentralOff($_IPS["TARGET"]);');
     }
 
     /**
@@ -127,15 +124,11 @@ class JVAmpel extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
-        $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
-        IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
-        $this->SetTimerInterval('CentralOff',0);
-        // An unprocessed user request is not replayed after ApplyChanges/restart.
-        if ($this->ReadAttributeInteger('CentralOffUntil')>0) {
-            $this->WriteAttributeInteger('CentralOffUntil',0);
-            $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
-            $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
-        }
+        $this->RegisterVariableString('CentralOffStatus','Zentral AUS RGB intern',[],100);
+        IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'),true);
+        // No independently queued OFF command is persisted or replayed.
+        if ($this->GetValue('CentralOffStatus')!=='AUS nach Ampel' || $this->WdSaved()===[])
+            $this->SetValue('CentralOffStatus','');
         $this->RegisterVariableString('AmpelStatus', 'Ampel-Status', [], 0);
         $this->RegisterVariableString('AmpelDiagnose', 'Ampel-Diagnose (letzte Ereignisse)', [], 1);
         $this->UpdateSignalSubscription(true);
@@ -173,79 +166,59 @@ class JVAmpel extends IPSModuleStrict
             ($this->ReadPropertyBoolean('UseLocalWatchdog') && $this->ReadAttributeBoolean('WatchdogPending'))) $this->Sync();
     }
 
-    /** Accept an explicit central-off request. No HTTP, no gate command. */
-    public function QueueCentralOff(): bool
+    /** Snapshot-only transaction. Called by the RGB module while its manual
+     * semaphore is held. Never sends WLED HTTP or invokes gate commands. */
+    public function SetCentralOffSnapshot(): string
     {
-        if (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog')) return false;
-        $lock='JVCentralOffWork'.$this->InstanceID;
-        if (!IPS_SemaphoreEnter($lock,0)) return true; // merge duplicate while processing
+        $lock='JVWledWatchdog'.$this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock,0)) return '';
         try {
-            if ($this->ReadAttributeInteger('CentralOffUntil')>0 &&
-                $this->ReadAttributeInteger('CentralOffUntil')>=time()) return true;
-            $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
-            $this->WriteAttributeInteger('CentralOffUntil', time()+180);
-            $this->SetValue('CentralOffStatus','AUS wartet');
-            $this->SetTimerInterval('CentralOff',250);
-            return true;
-        } finally { IPS_SemaphoreLeave($lock); }
+            $source=$this->ReadAttributeInteger('SubscribedVariable');
+            $raw=$this->IsVariable($source,VARIABLETYPE_INTEGER)?GetValueInteger($source):-1;
+            if (!in_array($raw,[1,2,3,4],true) || !$this->WdCurrent($source,$raw)) return '';
+            $saved=$this->WdSaved();
+            if (!isset($saved['front']['body'],$saved['rear']['body'])) return '';
+            $mask=[];
+            foreach (['front','rear'] as $side) {
+                $entry=$saved[$side];
+                if (($entry['restored']??false)||($entry['releaseSent']??false)||
+                    !is_bool($entry['body']['on']??null)) return '';
+                $mask[]=$entry['body']['on'];
+            }
+            foreach ($saved as &$side) {
+                $changed=$side['body']['on']!==false||($side['body']['nl']['on']??false)!==false;
+                $side['body']['on']=false;
+                $side['body']['nl']['on']=false;
+                if ($changed) { $side['bodyDone']=false; $side['releaseSent']=false; }
+            }
+            unset($side);
+            if (!$this->WdCurrent($source,$raw)) return '';
+            $this->WdSave($saved);
+            $this->SetValue('CentralOffStatus','AUS nach Ampel');
+            $this->AmpelTrace('Zentral AUS – manuelle Beleuchtung für Rückgabe auf AUS gesetzt');
+            return json_encode($mask,JSON_THROW_ON_ERROR);
+        } catch (Throwable $e) { return ''; }
+        finally { IPS_SemaphoreLeave($lock); }
     }
 
-    /** Local event-driven worker; never accelerate or call the original amp watchdog. */
-    public function ProcessCentralOff(): void
-    {
-        if ($this->ReadAttributeInteger('CentralOffUntil')<=0) {
-            $this->SetTimerInterval('CentralOff',0);
-            return;
-        }
-        if (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog') ||
-            time()>$this->ReadAttributeInteger('CentralOffUntil')) {
-            $this->WriteAttributeInteger('CentralOffUntil',0);
-            $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
-            $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
-            $this->SetTimerInterval('CentralOff',0);
-            return;
-        }
-        $source=$this->ReadAttributeInteger('SubscribedVariable');
-        $raw=$this->IsVariable($source,VARIABLETYPE_INTEGER)?GetValueInteger($source):-1;
-        // Only the existing watchdog may edit its acquired snapshot. Its
-        // ordinary 0/1/2/3/4 processing will consume the request.
-        if ($raw===0 && $this->WdSaved()===[]) $this->WdCentralOffIdle($source,$raw);
-        if ($this->ReadAttributeInteger('CentralOffUntil')<=0) $this->SetTimerInterval('CentralOff',0);
-    }
-
-    /** Logical manual lighting state; do not mistake a signal scene for party light. */
+    /** -2 = no amp ownership; caller must use the RGB confirmed observation. */
     public function GetCentralLightingState(): int
     {
-        if ($this->ReadAttributeInteger('CentralOffUntil')>0 || $this->GetValue('CentralOffStatus')==='AUS wartet') return -1;
         $saved=$this->WdSaved();
-        if ($saved!==[]) {
-            foreach ($saved as $side) if (($side['restored']??false)||($side['releaseSent']??false)) return -1;
-            $a=$saved['front']['body']['on']??null;
-            $b=$saved['rear']['body']['on']??null;
-            if (!is_bool($a)||!is_bool($b)) return -1;
-            return ($a||$b)?1:0;
-        }
         $source=$this->ReadAttributeInteger('SubscribedVariable');
-        if (!$this->IsVariable($source,VARIABLETYPE_INTEGER)||GetValueInteger($source)!==0) return -1;
-        $states=[];
-        foreach (['PowerVariable','RearPowerVariable'] as $name) {
-            $id=$this->ReadPropertyInteger($name);
-            if (!$this->IsVariable($id,VARIABLETYPE_BOOLEAN)||!$this->ConnectionActive(IPS_GetParent($id))) {$states[]=null;continue;}
-            $states[]=GetValueBoolean($id);
-        }
-        if (in_array(true,$states,true)) return 1;
-        return $states===[false,false]?0:-1;
+        $raw=$this->IsVariable($source,VARIABLETYPE_INTEGER)?GetValueInteger($source):-1;
+        if ($saved===[]) return $raw===0 ? -2 : -1;
+        if (!$this->WdCurrent($source,$raw)) return -1;
+        foreach ($saved as $entry) if (($entry['restored']??false)||($entry['releaseSent']??false)) return -1;
+        $a=$saved['front']['body']['on']??null;
+        $b=$saved['rear']['body']['on']??null;
+        return is_bool($a)&&is_bool($b)?(($a||$b)?1:0):-1;
     }
 
     public function Sync(): void
     {
         $source = $this->UpdateSignalSubscription();
         if (!$this->ReadPropertyBoolean('EnableAmpel')) {
-            if ($this->ReadAttributeInteger('CentralOffUntil')>0) {
-                $this->WriteAttributeInteger('CentralOffUntil',0);
-                $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
-                $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
-            }
             if ($this->WdSaved()!==[]) { $this->SyncWatchdog($source,0,0,''); return; }
             $this->WriteAttributeInteger('LastFrontSignal', -1);
             $this->WriteAttributeInteger('LastRearSignal', -1);

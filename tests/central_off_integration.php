@@ -25,7 +25,7 @@ class IPSModuleStrict{
  public function SetValue($n,$v){$this->v[$n]=$v;} public function GetValue($n){return $this->v[$n]??'';}
  public function SetTimerInterval($n,$v){$this->timers[$n]=$v;} public function SendDebug(...$args){}
 }
-require __DIR__.'/../JVAmpel/module.php';
+require getenv('JVGA_TEST_MODULE') ?: __DIR__.'/../JVAmpel/module.php';
 class AmpSim extends JVAmpel {
  public array $posts=[],$devices=[];public int $reads=0;
  public bool $rearOffline=false;
@@ -39,9 +39,10 @@ class AmpSim extends JVAmpel {
    if(isset($r['body'])){
     $this->posts[]=[$side,$r['body']];
     foreach(['on','bri','seg','udpn','transition','nl'] as $key)if(isset($r['body'][$key]))$this->devices[$side][$key]=$r['body'][$key];
+    if(isset($r['body']['playlist']))$this->devices[$side]['pl']=count($r['body']['playlist']['ps']??[])>0?42:-1;
     $out[$side]=['success'=>true];
    } else {
-    $this->reads++;$out[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$side==='front'?'8c8c290df2ec':'007007c90d6c','leds'=>['count'=>1]],'state'=>$this->devices[$side]];
+    $this->reads++;$out[$side]=['info'=>['ver'=>'0.15.0-b7','mac'=>$side==='front'?'8c8c290df2ec':'007007c90d6c','leds'=>['count'=>1,'bootps'=>2],'fs'=>['pmt'=>100]],'state'=>$this->devices[$side]];
    }
   }
   return $out;
@@ -57,6 +58,7 @@ function savedState(bool $front,bool $rear,bool $partial=false):array{
  }
  return $out;
 }
+if(defined('JVGA_COMPAT_HARNESS'))return;
 foreach([1,2,3,4] as $signal)foreach([false,true] as $front)foreach([false,true] as $rear)foreach([false,true] as $partial){
  $vars[21125]=$signal;$vars[17585]=true;$a=new AmpSim();$before=savedState($front,$rear,$partial);$a->setSaved($before);
  check($a->GetCentralLightingState()===($partial?-1:($front||$rear?1:0)),'logical status before');

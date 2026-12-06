@@ -534,7 +534,11 @@ trait JVWledWatchdogTrait
         $docs=$this->WdBoth('/json/si');
         $req=[];
         foreach (self::WD_DEVICES as $side=>$device) {
-            if (!$this->WdIdentified($side,$docs[$side]??null)||!is_bool($docs[$side]['state']['on']??null)) return;
+            if (!$this->WdIdentified($side,$docs[$side]??null)||!is_bool($docs[$side]['state']['on']??null)) {
+                if ($this->ReadAttributeInteger('CentralOffUntil')===$until) $this->WriteAttributeInteger('CentralOffUntil',0);
+                $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+                return;
+            }
             if ($docs[$side]['state']['on'] || ($docs[$side]['state']['nl']['on']??false))
                 $req[$side]=['path'=>'/json/state','body'=>['on'=>false,'tt'=>0,'nl'=>['on'=>false]]];
         }
@@ -579,6 +583,10 @@ trait JVWledWatchdogTrait
             $last=$this->ReadAttributeInteger('WatchdogLastSignal');
             $this->SetTimerInterval('Synchronize',2000);
             $disabled=!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog');
+            if ($disabled && $this->ReadAttributeInteger('CentralOffUntil')>0) {
+                $this->WriteAttributeInteger('CentralOffUntil',0);
+                $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+            }
             if (!$disabled && $this->ReadAttributeInteger('CentralOffUntil')>0 && time()>$this->ReadAttributeInteger('CentralOffUntil')) {
                 $this->WriteAttributeInteger('CentralOffUntil',0);
                 $this->SetValue('CentralOffStatus','AUS nicht bestätigt');

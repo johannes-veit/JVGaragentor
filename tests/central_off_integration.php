@@ -101,4 +101,22 @@ $a->rearOffline=false;check($restore->invoke($a,21125,0)===true,'normal restore 
 check($a->v['CentralOffStatus']==='AUS bestätigt'&&$a->getSaved()===[],'pending resolved');
 $a->v['CentralOffStatus']='AUS wartet';check($a->GetCentralLightingState()===-2,'orphan legacy text cannot block status');
 check(!method_exists($a,'ProcessCentralOff')&&!method_exists($a,'QueueCentralOff'),'no deferred worker exists');
+// Normal restore without CENTRAL OFF must preserve the original ON/OFF
+// mask and color even when either side is already released or offline.
+foreach([false,true] as $front)foreach([false,true] as $rear)foreach([false,true] as $partial)foreach([false,true] as $offline){
+ $vars[21125]=0;$vars[17585]=true;$a=new AmpSim();$before=savedState($front,$rear,$partial);$a->setSaved($before);
+ if($partial){
+  foreach(['on','bri','seg','nl'] as $key)$a->devices['front'][$key]=$before['front']['body'][$key];
+  foreach(['udpn','transition'] as $key)$a->devices['front'][$key]=$before['front']['release'][$key];
+ }
+ $a->rearOffline=$offline;$restore=new ReflectionMethod($a,'WdRestore');
+ check($restore->invoke($a,21125,0)===!$offline,'ordinary restore with/without outage');
+ if($offline){$a->rearOffline=false;check($restore->invoke($a,21125,0)===true,'ordinary restore resumes');}
+ check($a->getSaved()===[]&&$a->v['CentralOffStatus']==='','ordinary restore does not generate central OFF status');
+ foreach(['front','rear'] as $side){
+  foreach(['on','bri','seg','nl'] as $key)check($a->devices[$side][$key]===$before[$side]['body'][$key],'ordinary restore original '.$key);
+  foreach(['udpn','transition'] as $key)check($a->devices[$side][$key]===$before[$side]['release'][$key],'ordinary restore original '.$key);
+ }
+ if($partial)check(count(array_filter($a->posts,static fn($p)=>$p[0]==='front'))===0,'already released side not written');
+}
 echo "Ampel snapshot and restoration checks: $count\n";

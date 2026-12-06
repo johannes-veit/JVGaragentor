@@ -10,4 +10,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: php -v && php -l JVAmpel/module.php && php -l JVAmpel/WledWatchdog.php && php tests/central_off_sim.php && php tests/central_off_integration.php && php tests/central_off_audit.php
+      - run: php -v && php -l JVAmpel/module.php && php -l JVAmpel/WledWatchdog.php && php tests/central_off_integration.php

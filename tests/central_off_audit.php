@@ -54,4 +54,10 @@ $m=new ReflectionMethod($a,'WdCentralIdleAllowed');
 check($m->invoke($a,21125,0)===true,'reproduce central OFF allowed outside end position');
 // The normal RGB guard explicitly rejects that physical condition.
 echo "DEFECT 4: central idle gate accepts intermediate position rejected by normal RGB guard\n";
-echo "AUDIT: four failure scenarios reproduced; candidate NOT cleared for release\n";
+resetIdle();
+$a=new IndependentWledSim();$a->a['CentralOffUntil']=0;$a->v['CentralOffStatus']='AUS wartet';$a->timers['CentralOff']=250;
+$a->ProcessCentralOff();
+check($a->timers['CentralOff']===0&&$a->GetCentralLightingState()===-1&&$a->v['CentralOffStatus']==='AUS wartet','reproduce orphan pending indication after interruption');
+echo "DEFECT 5: orphan pending indication persists with no request or timer\n";
+echo "AUDIT: five failure scenarios reproduced; candidate NOT cleared for release\n";
+exit(1); // Intentionally block release while reproducible defects remain.

@@ -89,10 +89,22 @@
   const effectClasses = ['jvg-yellow-flash','jvg-green','jvg-red-flash','jvg-red'];
   function renderSignal() {
     if (!latest) return;
-    let sig = Number(latest.signal || 0);
-    const until = Number(latest.effectUntil || 0);
-    // Bei ausbleibenden Live-Meldungen nach Ablauf lokal neutral werden.
-    if (sig < 0 || sig > 4 || !Number.isFinite(sig) || until <= 0 || Date.now() >= until * 1000) sig = 0;
+    // Nur Visualisierung: Endlagenfarben unabhängig von zeitlich begrenztem
+    // Nachleuchten der Ampel. Die Ampelsteuerung bleibt unverändert.
+    const position = latest.position;
+    const online = latest.online === true;
+    let sig = 0;
+    if (online && position === 'AUF') {
+      sig = 2; // grün, bis sich die Statusmeldung ändert
+    } else if (online && position === 'ZU') {
+      sig = 4; // rot, bis sich die Statusmeldung ändert
+    } else if (online && (position === 'LÄUFT AUF' || position === 'LÄUFT ZU')) {
+      // Bei Bewegung erlischt die Pulsanzeige ohne neue Statusmeldung.
+      const expected = position === 'LÄUFT AUF' ? 1 : 3;
+      const actual = Number(latest.signal || 0);
+      const until = Number(latest.effectUntil || 0);
+      if (actual === expected && Number.isFinite(until) && until > 0 && Date.now() < until * 1000) sig = expected;
+    }
     if (shownSignal !== sig) {
       positionCard.classList.remove(...effectClasses);
       if (sig > 0) positionCard.classList.add(effectClasses[sig - 1]);
@@ -138,7 +150,7 @@
     requestAction('Command', b.dataset.jvgCommand);
   }));
   show(initial);
-  // Auch wenn die mobile Verbindung unterbrochen wird, endet die Darstellung rechtzeitig.
+  // Bewegungspulse enden ohne neue Meldung; bestätigte Endlagen bleiben farbig.
   setInterval(() => { renderSignal(); renderEstimate(); }, 250);
   // HTML-SDK erhält Status-Updates über diese Funktion.
   window.handleMessage = function (msg) {

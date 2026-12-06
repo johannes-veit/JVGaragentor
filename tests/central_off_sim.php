@@ -2,7 +2,8 @@
 declare(strict_types=1);
 require __DIR__.'/../JVAmpel/WledWatchdog.php';
 function check($cond,$label){global $checks;$checks++;if(!$cond)throw new RuntimeException($label);}
-$checks=0;$locks=[];
+$checks=0;$locks=[];$rgbInstances=[54139];
+function IPS_GetInstanceListByModuleID($id){global $rgbInstances;return $rgbInstances;}
 function IPS_SemaphoreEnter($name,$timeout){global $locks;if(isset($locks[$name]))return false;$locks[$name]=true;return true;}
 function IPS_SemaphoreLeave($name){global $locks;unset($locks[$name]);}
 class Sim {
@@ -79,6 +80,17 @@ foreach([false,true] as $front)foreach([false,true] as $rear)foreach([false,true
     check(($s->a['CentralOffUntil']>0)===$partial,'partial request deferred');
     if($partial){$s->saved([]);$s->idle=true;$s->idleOff(21125,0);check($s->v['CentralOffStatus']==='AUS bestätigt','after release both off');}
 }
+$s=new Sim();$locks['JVWLManual54139']=true;$s->idleOff(21125,0);
+check($s->posts===[] && $s->reads===0 && $s->a['CentralOffUntil']>0,'manual in progress: no network or writes');
+unset($locks['JVWLManual54139']);$s->idleOff(21125,0);
+check($s->v['CentralOffStatus']==='AUS bestätigt' && $locks===[],'manual lock released: central request completed');
+$s=new Sim();$locks['JVWledWatchdog59684']=true;$s->idleOff(21125,0);
+check($s->posts===[] && $s->a['CentralOffUntil']>0,'amp lock busy: no POST');
+check(!isset($locks['JVWLManual54139']),'manual lock released when amp busy');
+unset($locks['JVWledWatchdog59684']);
+$s=new Sim();$rgbInstances=[];$s->idleOff(21125,0);check($s->reads===0&&$s->posts===[]&&$s->v['CentralOffStatus']==='AUS nicht bestätigt','RGB unavailable');
+$rgbInstances=[54139,54140];$s=new Sim();$s->idleOff(21125,0);check($s->reads===0&&$s->posts===[],'RGB ambiguous');
+$rgbInstances=[54139];
 for($i=0;$i<1000;$i++){
     $s=new Sim();$s->docs['front']['state']['on']=($i%2===0);$s->docs['rear']['state']['on']=($i%3===0);
     $s->idleOff(21125,0);$n=count($s->posts);

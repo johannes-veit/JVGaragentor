@@ -125,6 +125,8 @@ class JVAmpel extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
+        IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
         $this->RegisterVariableString('AmpelStatus', 'Ampel-Status', [], 0);
         $this->RegisterVariableString('AmpelDiagnose', 'Ampel-Diagnose (letzte Ereignisse)', [], 1);
         $this->UpdateSignalSubscription(true);

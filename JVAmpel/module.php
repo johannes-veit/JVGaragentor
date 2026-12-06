@@ -128,6 +128,12 @@ class JVAmpel extends IPSModuleStrict
         parent::ApplyChanges();
         $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
         IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
+        // An unprocessed user request is not replayed after ApplyChanges/restart.
+        if ($this->ReadAttributeInteger('CentralOffUntil')>0) {
+            $this->WriteAttributeInteger('CentralOffUntil',0);
+            $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
+            $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+        }
         $this->RegisterVariableString('AmpelStatus', 'Ampel-Status', [], 0);
         $this->RegisterVariableString('AmpelDiagnose', 'Ampel-Diagnose (letzte Ereignisse)', [], 1);
         $this->UpdateSignalSubscription(true);
@@ -169,11 +175,17 @@ class JVAmpel extends IPSModuleStrict
     public function QueueCentralOff(): bool
     {
         if (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog')) return false;
-        $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
-        $this->WriteAttributeInteger('CentralOffUntil', time()+180);
-        $this->SetValue('CentralOffStatus','AUS wartet');
-        $this->SetTimerInterval('Synchronize',250);
-        return true;
+        $lock='JVCentralOffWork'.$this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock,0)) return true; // merge duplicate while processing
+        try {
+            if ($this->ReadAttributeInteger('CentralOffUntil')>0 &&
+                $this->ReadAttributeInteger('CentralOffUntil')>=time()) return true;
+            $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
+            $this->WriteAttributeInteger('CentralOffUntil', time()+180);
+            $this->SetValue('CentralOffStatus','AUS wartet');
+            $this->SetTimerInterval('Synchronize',250);
+            return true;
+        } finally { IPS_SemaphoreLeave($lock); }
     }
 
     /** Logical manual lighting state; do not mistake a signal scene for party light. */

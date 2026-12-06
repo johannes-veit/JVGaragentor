@@ -10,4 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: php -v && php -l JVAmpel/module.php && php -l JVAmpel/WledWatchdog.php && php tests/central_off_integration.php
+      - name: Production differential simulation
+        run: |
+          mkdir -p /tmp/amp-production
+          git show origin/main:JVAmpel/module.php > /tmp/amp-production/module.php
+          git show origin/main:JVAmpel/WledWatchdog.php > /tmp/amp-production/WledWatchdog.php
+          JVGA_TEST_MODULE=/tmp/amp-production/module.php php tests/compatibility_sim.php > /tmp/production.json
+          php tests/compatibility_sim.php > /tmp/candidate.json
+          cat /tmp/production.json /tmp/candidate.json
+          diff -u /tmp/production.json /tmp/candidate.json

@@ -46,6 +46,7 @@ class JVAmpel extends IPSModuleStrict
         $this->RegisterVariableString('AmpelDiagnose', 'Ampel-Diagnose (letzte Ereignisse)', [], 1);
         $this->RegisterTimer('Synchronize', 10000, 'JVGA_Sync($_IPS["TARGET"]);');
         $this->RegisterTimer('FastSignal', 0, 'JVGA_CheckSignal($_IPS["TARGET"]);');
+        $this->RegisterTimer('CentralOff', 0, 'JVGA_ProcessCentralOff($_IPS["TARGET"]);');
     }
 
     /**
@@ -128,6 +129,7 @@ class JVAmpel extends IPSModuleStrict
         parent::ApplyChanges();
         $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
         IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
+        $this->SetTimerInterval('CentralOff',0);
         // An unprocessed user request is not replayed after ApplyChanges/restart.
         if ($this->ReadAttributeInteger('CentralOffUntil')>0) {
             $this->WriteAttributeInteger('CentralOffUntil',0);
@@ -168,7 +170,7 @@ class JVAmpel extends IPSModuleStrict
         $online=$this->IsVariable($onlineID,VARIABLETYPE_BOOLEAN)&&GetValueBoolean($onlineID);
         if ($raw!==$this->ReadAttributeInteger('FastObservedSignal') ||
             $online!==$this->ReadAttributeBoolean('FastObservedOnline') ||
-            ($this->ReadPropertyBoolean('UseLocalWatchdog') && ($this->ReadAttributeBoolean('WatchdogPending') || $this->ReadAttributeInteger('CentralOffUntil') > 0))) $this->Sync();
+            ($this->ReadPropertyBoolean('UseLocalWatchdog') && $this->ReadAttributeBoolean('WatchdogPending'))) $this->Sync();
     }
 
     /** Accept an explicit central-off request. No HTTP, no gate command. */
@@ -183,9 +185,32 @@ class JVAmpel extends IPSModuleStrict
             $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
             $this->WriteAttributeInteger('CentralOffUntil', time()+180);
             $this->SetValue('CentralOffStatus','AUS wartet');
-            $this->SetTimerInterval('Synchronize',250);
+            $this->SetTimerInterval('CentralOff',250);
             return true;
         } finally { IPS_SemaphoreLeave($lock); }
+    }
+
+    /** Local event-driven worker; never accelerate or call the original amp watchdog. */
+    public function ProcessCentralOff(): void
+    {
+        if ($this->ReadAttributeInteger('CentralOffUntil')<=0) {
+            $this->SetTimerInterval('CentralOff',0);
+            return;
+        }
+        if (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog') ||
+            time()>$this->ReadAttributeInteger('CentralOffUntil')) {
+            $this->WriteAttributeInteger('CentralOffUntil',0);
+            $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
+            $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+            $this->SetTimerInterval('CentralOff',0);
+            return;
+        }
+        $source=$this->ReadAttributeInteger('SubscribedVariable');
+        $raw=$this->IsVariable($source,VARIABLETYPE_INTEGER)?GetValueInteger($source):-1;
+        // Only the existing watchdog may edit its acquired snapshot. Its
+        // ordinary 0/1/2/3/4 processing will consume the request.
+        if ($raw===0 && $this->WdSaved()===[]) $this->WdCentralOffIdle($source,$raw);
+        if ($this->ReadAttributeInteger('CentralOffUntil')<=0) $this->SetTimerInterval('CentralOff',0);
     }
 
     /** Logical manual lighting state; do not mistake a signal scene for party light. */
@@ -194,6 +219,7 @@ class JVAmpel extends IPSModuleStrict
         if ($this->ReadAttributeInteger('CentralOffUntil')>0 || $this->GetValue('CentralOffStatus')==='AUS wartet') return -1;
         $saved=$this->WdSaved();
         if ($saved!==[]) {
+            foreach ($saved as $side) if (($side['restored']??false)||($side['releaseSent']??false)) return -1;
             $a=$saved['front']['body']['on']??null;
             $b=$saved['rear']['body']['on']??null;
             if (!is_bool($a)||!is_bool($b)) return -1;

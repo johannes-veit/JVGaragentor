@@ -488,6 +488,9 @@ trait JVWledWatchdogTrait
         if ($this->ReadAttributeInteger('CentralOffUntil')<=0) return;
         $saved=$this->WdSaved();
         if (!isset($saved['front']['body'],$saved['rear']['body'])) return;
+        // A release may already have reached the device even without an ACK.
+        // Leave the entire staged restoration untouched and wait for normal idle.
+        foreach ($saved as $side) if (($side['restored']??false)||($side['releaseSent']??false)) return;
         foreach ($saved as &$side) {
             $changed=($side['body']['on']??null)!==false || ($side['body']['nl']['on']??false)!==false;
             $side['body']['on']=false;
@@ -495,7 +498,6 @@ trait JVWledWatchdogTrait
             if ($changed) {
                 $side['bodyDone']=false;
                 $side['releaseSent']=false;
-                $side['restored']=false;
             }
         }
         unset($side);

@@ -27,7 +27,7 @@ trait JVWledWatchdogTrait
                 $ch = curl_init('http://' . self::WD_DEVICES[$side]['ip'] . $req['path']);
                 if ($ch === false) continue;
                 curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_CONNECTTIMEOUT_MS=>250,
-                    CURLOPT_TIMEOUT_MS=>700, CURLOPT_NOSIGNAL=>true, CURLOPT_FOLLOWLOCATION=>false,
+                    CURLOPT_TIMEOUT_MS=>isset($req['timeoutMs'])?max(100,min(700,(int)$req['timeoutMs'])):700, CURLOPT_NOSIGNAL=>true, CURLOPT_FOLLOWLOCATION=>false,
                     CURLOPT_PROXY=>'', CURLOPT_HTTPHEADER=>['Content-Type: application/json','Cache-Control: no-cache']]);
                 if (isset($req['body'])) {
                     curl_setopt($ch, CURLOPT_POST, true);
@@ -501,6 +501,7 @@ trait JVWledWatchdogTrait
         unset($side);
         $this->WdSave($saved);
         $this->WriteAttributeInteger('CentralOffUntil',0);
+        $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
         $this->AmpelTrace('Zentral AUS – gespeicherte manuelle Beleuchtung auf AUS gesetzt');
     }
 
@@ -523,45 +524,69 @@ trait JVWledWatchdogTrait
     /** Explicit OFF, only when free; no presets, no UDP changes, no automatic POST replay. */
     private function WdCentralOffIdle(int $source,int $raw): void
     {
-        $until=$this->ReadAttributeInteger('CentralOffUntil');
-        if ($until<=0) return;
-        if (time()>$until) {
-            $this->WriteAttributeInteger('CentralOffUntil',0);
-            $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
-            return;
-        }
-        if (!$this->WdCentralIdleAllowed($source,$raw)) return;
-        $docs=$this->WdBoth('/json/si');
-        $req=[];
-        foreach (self::WD_DEVICES as $side=>$device) {
-            if (!$this->WdIdentified($side,$docs[$side]??null)||!is_bool($docs[$side]['state']['on']??null)) {
-                if ($this->ReadAttributeInteger('CentralOffUntil')===$until) $this->WriteAttributeInteger('CentralOffUntil',0);
+        $workLock='JVCentralOffWork'.$this->InstanceID;
+        if (!IPS_SemaphoreEnter($workLock,0)) return;
+        $ampLock='JVWledWatchdog'.$this->InstanceID;
+        $ampHeld=false;
+        try {
+            $until=$this->ReadAttributeInteger('CentralOffUntil');
+            if ($until<=0) return;
+            if ($this->ReadAttributeBoolean('CentralOffSnapshotOnly')) {
+                if ($this->WdCentralIdleAllowed($source,$raw)) {
+                    $this->WriteAttributeInteger('CentralOffUntil',0);
+                    $this->WriteAttributeBoolean('CentralOffSnapshotOnly',false);
+                    $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+                }
+                return;
+            }
+            if (time()>$until) {
+                $this->WriteAttributeInteger('CentralOffUntil',0);
                 $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
                 return;
             }
-            if ($docs[$side]['state']['on'] || ($docs[$side]['state']['nl']['on']??false))
-                $req[$side]=['path'=>'/json/state','body'=>['on'=>false,'tt'=>0,'nl'=>['on'=>false]]];
-        }
-        if (!$this->WdCentralIdleAllowed($source,$raw)) return;
-        // Consume before any write: an ambiguous response must never replay an old OFF.
-        if ($this->ReadAttributeInteger('CentralOffUntil')===$until) $this->WriteAttributeInteger('CentralOffUntil',0);
-        try {
-            if ($req!==[]) {
-                $this->WledHttp($req);
-                if (!$this->WdCentralIdleAllowed($source,$raw)) {
-                    $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+            if (!$this->WdCentralIdleAllowed($source,$raw)) return;
+            // Do not hold the amp semaphore during slow reads.
+            $docs=$this->WdBoth('/json/si');
+            $req=[];
+            foreach (self::WD_DEVICES as $side=>$device) {
+                if (!$this->WdIdentified($side,$docs[$side]??null)||!is_bool($docs[$side]['state']['on']??null)) {
+                    if ($this->ReadAttributeInteger('CentralOffUntil')===$until && $this->WdCentralIdleAllowed($source,$raw)) {
+                        $this->WriteAttributeInteger('CentralOffUntil',0);
+                        $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+                    }
                     return;
                 }
-                $docs=$this->WdBoth('/json/si');
+                if ($docs[$side]['state']['on'] || ($docs[$side]['state']['nl']['on']??false))
+                    $req[$side]=['path'=>'/json/state','timeoutMs'=>250,'body'=>['on'=>false,'tt'=>0,'nl'=>['on'=>false]]];
             }
+            $ampHeld=IPS_SemaphoreEnter($ampLock,0);
+            if (!$ampHeld || !$this->WdCentralIdleAllowed($source,$raw) ||
+                $this->ReadAttributeInteger('CentralOffUntil')!==$until) return;
+            // Consume before any write: an ambiguous response must never replay an old POST.
+            $this->WriteAttributeInteger('CentralOffUntil',0);
+            if ($req!==[]) $this->WledHttp($req);
+            IPS_SemaphoreLeave($ampLock);
+            $ampHeld=false;
+            if ($req!==[] && $this->WdCentralIdleAllowed($source,$raw)) $docs=$this->WdBoth('/json/si');
             $confirmed=$this->WdCentralIdleAllowed($source,$raw);
             foreach (self::WD_DEVICES as $side=>$device) {
                 $confirmed=$confirmed && $this->WdIdentified($side,$docs[$side]??null) &&
                     ($docs[$side]['state']['on']??null)===false && ($docs[$side]['state']['nl']['on']??false)===false;
             }
-            $this->SetValue('CentralOffStatus',$confirmed?'AUS bestätigt':'AUS nicht bestätigt');
+            // If a new phase has started, allow the watchdog to alter its saved
+            // snapshot, never replay the old idle HTTP command.
+            if (!$this->WdCentralIdleAllowed($source,$raw) && $this->ReadAttributeInteger('CentralOffUntil')===0) {
+                $this->WriteAttributeBoolean('CentralOffSnapshotOnly',true);
+                $this->WriteAttributeInteger('CentralOffUntil',time()+180);
+                return;
+            }
+            if ($this->ReadAttributeInteger('CentralOffUntil')===0)
+                $this->SetValue('CentralOffStatus',$confirmed?'AUS bestätigt':'AUS nicht bestätigt');
         } catch (Throwable $e) {
             $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+        } finally {
+            if ($ampHeld) IPS_SemaphoreLeave($ampLock);
+            IPS_SemaphoreLeave($workLock);
         }
     }
 
@@ -594,9 +619,12 @@ trait JVWledWatchdogTrait
             if ($signal===0 || $disabled) {
                 if (!$disabled) $this->WdCentralOffSaved();
                 if ($this->WdSaved()===[]) {
-                    if (!$disabled) $this->WdCentralOffIdle($source,$raw);
                     $this->SetStatusText($note.($disabled?'Automatik AUS':'Ampel inaktiv – Beleuchtung manuell frei'));
                     $this->SetTimerInterval('Synchronize',$this->ReadAttributeInteger('CentralOffUntil')>0?1000:10000);
+                    if (!$disabled && $this->ReadAttributeInteger('CentralOffUntil')>0) {
+                        if ($useLock) { IPS_SemaphoreLeave($lock); $useLock=false; }
+                        $this->WdCentralOffIdle($source,$raw);
+                    }
                     return;
                 }
                 if ($disabled || $this->WdZeroConfirmed($source,$raw)) {

@@ -530,6 +530,8 @@ trait JVWledWatchdogTrait
         if (!IPS_SemaphoreEnter($workLock,0)) return;
         $ampLock='JVWledWatchdog'.$this->InstanceID;
         $ampHeld=false;
+        $manualHeld=false;
+        $manualLock='';
         try {
             $until=$this->ReadAttributeInteger('CentralOffUntil');
             if ($until<=0) return;
@@ -547,7 +549,19 @@ trait JVWledWatchdogTrait
                 return;
             }
             if (!$this->WdCentralIdleAllowed($source,$raw)) return;
-            // Do not hold the amp semaphore during slow reads.
+            // Use the RGB module's existing manual lock. No manual read/plan/POST
+            // can race this operation. Never wait for the lock or hold the amp
+            // semaphore during the slower reads.
+            $rgb=IPS_GetInstanceListByModuleID('{25C467B7-0A4F-4EBC-BC8B-4A903F50AE49}');
+            if (count($rgb)!==1) {
+                $this->WriteAttributeInteger('CentralOffUntil',0);
+                $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
+                return;
+            }
+            $manualLock='JVWLManual'.(int)$rgb[0];
+            $manualHeld=IPS_SemaphoreEnter($manualLock,0);
+            if (!$manualHeld) return;
+            if (!$this->WdCentralIdleAllowed($source,$raw)) return;
             $docs=$this->WdBoth('/json/si');
             $req=[];
             foreach (self::WD_DEVICES as $side=>$device) {
@@ -588,6 +602,7 @@ trait JVWledWatchdogTrait
             $this->SetValue('CentralOffStatus','AUS nicht bestätigt');
         } finally {
             if ($ampHeld) IPS_SemaphoreLeave($ampLock);
+            if ($manualHeld) IPS_SemaphoreLeave($manualLock);
             IPS_SemaphoreLeave($workLock);
         }
     }
@@ -622,11 +637,7 @@ trait JVWledWatchdogTrait
                 if (!$disabled) $this->WdCentralOffSaved();
                 if ($this->WdSaved()===[]) {
                     $this->SetStatusText($note.($disabled?'Automatik AUS':'Ampel inaktiv – Beleuchtung manuell frei'));
-                    $this->SetTimerInterval('Synchronize',$this->ReadAttributeInteger('CentralOffUntil')>0?1000:10000);
-                    if (!$disabled && $this->ReadAttributeInteger('CentralOffUntil')>0) {
-                        if ($useLock) { IPS_SemaphoreLeave($lock); $useLock=false; }
-                        $this->WdCentralOffIdle($source,$raw);
-                    }
+                    $this->SetTimerInterval('Synchronize',10000);
                     return;
                 }
                 if ($disabled || $this->WdZeroConfirmed($source,$raw)) {

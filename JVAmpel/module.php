@@ -15,6 +15,9 @@ class JVAmpel extends IPSModuleStrict
         parent::Create();
         $this->RegisterPropertyBoolean('EnableAmpel', false);
         $this->RegisterPropertyBoolean('UseLocalWatchdog', true);
+        $this->RegisterAttributeInteger('CentralOffUntil', 0);
+        $this->RegisterVariableString('CentralOffStatus', 'Zentral AUS RGB intern', [], 100);
+        IPS_SetHidden($this->GetIDForIdent('CentralOffStatus'), true);
         $this->RegisterAttributeString('WatchdogSetup', '');
         $this->RegisterAttributeString('WatchdogSavedLighting', '');
         $this->RegisterAttributeInteger('WatchdogLastSignal', -1);
@@ -156,7 +159,40 @@ class JVAmpel extends IPSModuleStrict
         $online=$this->IsVariable($onlineID,VARIABLETYPE_BOOLEAN)&&GetValueBoolean($onlineID);
         if ($raw!==$this->ReadAttributeInteger('FastObservedSignal') ||
             $online!==$this->ReadAttributeBoolean('FastObservedOnline') ||
-            ($this->ReadPropertyBoolean('UseLocalWatchdog') && $this->ReadAttributeBoolean('WatchdogPending'))) $this->Sync();
+            ($this->ReadPropertyBoolean('UseLocalWatchdog') && ($this->ReadAttributeBoolean('WatchdogPending') || $this->ReadAttributeInteger('CentralOffUntil') > 0))) $this->Sync();
+    }
+
+    /** Accept an explicit central-off request. No HTTP, no gate command. */
+    public function QueueCentralOff(): bool
+    {
+        if (!$this->ReadPropertyBoolean('EnableAmpel') || !$this->ReadPropertyBoolean('UseLocalWatchdog')) return false;
+        $this->WriteAttributeInteger('CentralOffUntil', time()+180);
+        $this->SetValue('CentralOffStatus','AUS wartet');
+        $this->SetTimerInterval('Synchronize',250);
+        return true;
+    }
+
+    /** Logical manual lighting state; do not mistake a signal scene for party light. */
+    public function GetCentralLightingState(): int
+    {
+        if ($this->ReadAttributeInteger('CentralOffUntil')>0 || $this->GetValue('CentralOffStatus')==='AUS wartet') return -1;
+        $saved=$this->WdSaved();
+        if ($saved!==[]) {
+            $a=$saved['front']['body']['on']??null;
+            $b=$saved['rear']['body']['on']??null;
+            if (!is_bool($a)||!is_bool($b)) return -1;
+            return ($a||$b)?1:0;
+        }
+        $source=$this->ReadAttributeInteger('SubscribedVariable');
+        if (!$this->IsVariable($source,VARIABLETYPE_INTEGER)||GetValueInteger($source)!==0) return -1;
+        $states=[];
+        foreach (['PowerVariable','RearPowerVariable'] as $name) {
+            $id=$this->ReadPropertyInteger($name);
+            if (!$this->IsVariable($id,VARIABLETYPE_BOOLEAN)||!$this->ConnectionActive(IPS_GetParent($id))) {$states[]=null;continue;}
+            $states[]=GetValueBoolean($id);
+        }
+        if (in_array(true,$states,true)) return 1;
+        return $states===[false,false]?0:-1;
     }
 
     public function Sync(): void

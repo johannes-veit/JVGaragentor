@@ -39,6 +39,8 @@ class AmpSim extends JVAmpel {
    if(isset($r['body'])){
     $this->posts[]=[$side,$r['body']];
     foreach(['on','bri','seg','udpn','transition','nl'] as $key)if(isset($r['body'][$key]))$this->devices[$side][$key]=$r['body'][$key];
+    // WLED nn is a request-only no-notify flag, not persistent returned state.
+    if(isset($r['body']['udpn']))unset($this->devices[$side]['udpn']['nn']);
     if(isset($r['body']['playlist']))$this->devices[$side]['pl']=count($r['body']['playlist']['ps']??[])>0?42:-1;
     $out[$side]=['success'=>true];
    } else {

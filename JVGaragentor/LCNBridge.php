@@ -241,7 +241,7 @@ trait JVLCNBridgeTrait
         if ($channel === 'Garage') {
             // Gleiche Prüfung wie in der Visualisierung, niemals Bypass.
             // The configured garage short=ZU becomes STOP during real motion,
-            // or if motion cannot be excluded. C1/Schiebetor is unchanged.
+            // or if motion cannot be excluded.
             if ($hit['gesture'] === 'KURZ' && $action === 'ZU' && $this->MotionEnabled() &&
                 $this->ReadPropertyBoolean('MotionLCNShortStop')) {
                 $ok = $this->CommandInternal($action, true, $action);
@@ -249,6 +249,11 @@ trait JVLCNBridgeTrait
                 $ok = $this->Command($action);
             }
         } else {
+            // C1 KURZ: real drive feedback, including radio/local operation.
+            // If feedback cannot establish standstill, only STOP is permitted.
+            if ($hit['gesture'] === 'KURZ' && $action === 'ZU') {
+                $action = $this->LCNSchiebeShortAction();
+            }
             $script = $this->ReadPropertyInteger('LCNSchiebe' .
                 match($action) {'AUF'=>'OpenScript','ZU'=>'CloseScript','STOP'=>'StopScript'});
             if ($script <= 0 || !IPS_ScriptExists($script)) {
@@ -273,6 +278,21 @@ trait JVLCNBridgeTrait
         $this->RecordLCN($channel . ' ' . $description . ' → ' . $action .
             ($ok ? ' gesendet' : ' NICHT AUSGEFÜHRT' . ($reason !== '' ? ': ' . $reason : '')));
         return $ok;
+    }
+
+    private function LCNSchiebeShortAction(): string
+    {
+        // Existing commissioned status Shelly: no new mapping or release switch.
+        // Never derive movement from a command relay or the estimated position.
+        foreach ([56511, 32243, 20465] as $id) {
+            if (!$this->ValidVariable($id, VARIABLETYPE_BOOLEAN) || IPS_GetParent($id) !== 46468) {
+                return 'STOP';
+            }
+        }
+        if (!GetValueBoolean(20465) || GetValueBoolean(56511) || GetValueBoolean(32243)) {
+            return 'STOP';
+        }
+        return 'ZU';
     }
 
     /**

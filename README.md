@@ -236,3 +236,7 @@ Die eindeutig bekannte Instanz #15957 kann alte, bekannte falsche Status-/Endlag
 
 ## v1.2.8 – iPhone/WebKit-Kachelkorrektur
 Nur die Darstellung der AUF-, STOP- und ZU-Icons geändert. Native Button-Inhaltsausrichtung und Container-Höheneinheiten werden für Icons nicht mehr verwendet. Je ein absolut positioniertes SVG mit quadratischer ViewBox und xMidYMid meet hält Kreis und Symbol innerhalb der jeweiligen Karte. Farben, Tastenaufteilung, Positionsanzeige, Bedienbarkeit sowie Tor-, LCN- und Ampellogik unverändert. Automatische HTML/JS-Regressionstests ergänzt. Realen iPhone-WebView nach Update neu öffnen und optisch prüfen.
+
+## 1.2.26 / Build 32
+
+C1 KURZ (Schiebetor): bei bestätigtem Stillstand ZU, bei Fahrt AUF/ZU, widersprüchlicher oder fehlender Rückmeldung STOP. Verwendet die vorhandenen Statusvariablen #56511, #32243 und #20465 des Shelly #46468 sowie die vorhandenen Schiebetor-Skripte. Keine neue Freigabe und keine Änderung bestehender LCN-Freigaben, C2, Garagentor-Bedienung, GPS oder Sicherheitskreise. C1 LANG und LOS unverändert. Kein Fahrbefehl bei Modulupdate.

@@ -404,6 +404,10 @@ resetHardware();
 $GLOBALS['simLCNModules']=[5010]; // Beispiel M51 als gültig gewählte LCN Modul-Instanz
 $GLOBALS['simLCNParents']=[80101=>5011,5011=>5010,5010=>0];
 mkVar(80101,VARIABLETYPE_STRING,'033002',false);
+foreach ([56511,32243,20465] as $id) {
+    mkVar($id,VARIABLETYPE_BOOLEAN,$id===20465,false);
+    $GLOBALS['simLCNParents'][$id]=46468;
+}
 $lcnGate = new JVGaragentor();
 $lcnGate->Create();
 $lcnGate->props['LCNGarageModule']=5010;
@@ -441,6 +445,21 @@ check(!$lcnGate->ProcessLCNInput(80101,'033002'),'C1 bei abgeschaltetem Schiebet
 $lcnGate->props['LCNSchiebeEnabled']=true;
 check($lcnGate->ProcessLCNInput(80101,'033002'),'C1 KURZ startet Schiebetor ZU');
 check(end($GLOBALS['simScriptRuns']) === 26612,'Schiebetor ZU über vorhandenes Skript');
+foreach ([[false,true,true],[true,false,true],[true,true,true],[false,false,false]] as $signals) {
+    foreach ([56511,32243,20465] as $i=>$id) $GLOBALS['simVars'][$id]['value']=$signals[$i];
+    $lcnGate->attrs['LCNLastDispatch']='{}';
+    check($lcnGate->ProcessLCNInput(80101,'033002'),'C1 KURZ bei Fahrt/unklarem Zustand akzeptiert STOP');
+    check(end($GLOBALS['simScriptRuns'])===29055,'C1 KURZ bei Fahrt/unklarem Zustand sendet nur STOP');
+}
+$GLOBALS['simVars'][56511]['value']=false;
+$GLOBALS['simVars'][32243]['value']=false;
+$GLOBALS['simVars'][20465]['value']=true;
+$GLOBALS['simLCNParents'][32243]=123;
+$lcnGate->attrs['LCNLastDispatch']='{}';
+check($lcnGate->ProcessLCNInput(80101,'033002') && end($GLOBALS['simScriptRuns'])===29055,'Falsche Rückmeldezuordnung sendet nur STOP');
+$GLOBALS['simLCNParents'][32243]=46468;
+$lcnGate->attrs['LCNLastDispatch']='{}';
+check($lcnGate->ProcessLCNInput(80101,'033002') && end($GLOBALS['simScriptRuns'])===26612,'Nach Stillstand C1 KURZ wieder ZU');
 check($lcnGate->ProcessLCNInput(80101,'033001'),'C1 LANG startet Schiebetor AUF');
 check(end($GLOBALS['simScriptRuns']) === 12119,'Schiebetor AUF über vorhandenes Skript');
 $oldRuns=count($GLOBALS['simScriptRuns']);
